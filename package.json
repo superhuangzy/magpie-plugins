@@ -1,6 +1,6 @@
 {
   "name": "@superhuangzy/zen-free-multi-auth",
-  "version": "0.22.1",
+  "version": "0.22.2",
   "description": "OpenCode Zen 免费模型插件（多账号池、Magpie 代理绑定、Clash 订阅轮转与原生多设备加密同步、探活重试与失败暂停、出口 IP 去重与 429 冷却、今日 Token 与用量面板、最近 24 小时订阅轮询日志、结构化体检）",
   "type": "module",
   "main": "./opencode.mjs",

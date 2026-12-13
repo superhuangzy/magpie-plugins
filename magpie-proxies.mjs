@@ -34,6 +34,73 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function sleepSync(ms) {
+  if (ms <= 0) return;
+  try {
+    // A real blocking sleep; Atomics.wait is allowed on Node/Bun's main
+    // thread (unlike browsers), and the busy-wait below is only a fallback.
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  } catch {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {}
+  }
+}
+
+// Windows fails an atomic rename (temp over target) with EPERM/EACCES/EBUSY
+// when another handle has the destination open without delete-sharing: a
+// concurrent reader, or the file momentarily held by a scanner. The same
+// error comes back from Magpie's host.js when a plugin writes an account:
+// client.auth.set/remove make host.js do its own temp+rename under its lock.
+// Both are transient locks, so retry a few times before giving up; the final
+// attempt's error is still thrown so the caller can clean up the temp file.
+const WRITE_RETRY_DELAYS_MS = [0, 30, 80, 160, 320, 600];
+const WRITE_RETRY_CODES = new Set(["EPERM", "EACCES", "EBUSY", "ENOTEMPTY"]);
+
+function isTransientWriteError(error) {
+  if (WRITE_RETRY_CODES.has(error?.code)) return true;
+  // A Magpie host may hand the error back as text rather than a Node/Bun
+  // error object; the rename's errno strings are stable enough to match.
+  const message = typeof error === "string" ? error : error?.message;
+  return (
+    typeof message === "string" &&
+    /EPERM|EACCES|EBUSY|ENOTEMPTY|operation not permitted|being used by another process/i.test(
+      message,
+    )
+  );
+}
+
+function renameWithRetry(from, to) {
+  let lastError;
+  for (const delay of WRITE_RETRY_DELAYS_MS) {
+    sleepSync(delay);
+    try {
+      renameSync(from, to);
+      return;
+    } catch (error) {
+      lastError = error;
+      if (!isTransientWriteError(error)) throw error;
+    }
+  }
+  throw lastError;
+}
+
+// Retry account writes issued to Magpie's host.js. Setting the same auth or
+// removing the same account twice is idempotent, so replaying a call whose
+// rename raced with a reader is safe; a non-transient error still surfaces.
+async function withAuthWriteRetry(fn) {
+  let lastError;
+  for (const delay of WRITE_RETRY_DELAYS_MS) {
+    if (delay) await sleep(delay);
+    try {
+      return await fn();
+    } catch (error) {
+      lastError = error;
+      if (!isTransientWriteError(error)) throw error;
+    }
+  }
+  throw lastError;
+}
+
 function parseJsonObject(text) {
   if (typeof text !== "string" || !text.trim()) return undefined;
   try {
@@ -75,7 +142,7 @@ function writeDurableBytes(filePath, data) {
     } finally {
       closeSync(fd);
     }
-    renameSync(tmp, filePath);
+    renameWithRetry(tmp, filePath);
   } catch (error) {
     try {
       unlinkSync(tmp);
@@ -615,7 +682,7 @@ export async function persistExtraAccounts({ magpieDir, client, isMagpieHost, pl
     else viaDisk.push(entry);
   }
   for (const { slotKey, auth } of viaClient) {
-    await client.auth.set({ path: { id: slotKey }, body: auth });
+    await withAuthWriteRetry(() => client.auth.set({ path: { id: slotKey }, body: auth }));
   }
   if (viaDisk.length > 0) {
     await writeExtraAccountsDirect(magpieDir, viaDisk);
@@ -664,7 +731,7 @@ export async function removeAccountsFromMagpie({
     else viaDisk.push(slotKey);
   }
   for (const slotKey of viaClient) {
-    await client.auth.remove({ path: { id: slotKey } });
+    await withAuthWriteRetry(() => client.auth.remove({ path: { id: slotKey } }));
   }
   if (viaDisk.length > 0) {
     await removeAccountsDirect(magpieDir, viaDisk);
