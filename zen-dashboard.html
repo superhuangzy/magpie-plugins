@@ -52,6 +52,13 @@
   .head b { font-size: 13px; font-weight: 650; }
   .head span { color: var(--muted); font-size: 11px; }
   .dim-pick { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .card .head { flex-wrap: wrap; }
+  .range-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; }
+  #ranges { flex-wrap: wrap; border: none; background: color-mix(in srgb, var(--fg) 8%, transparent); }
+  #ranges button { font-size: 12px; padding: 4px 11px; }
+  #ranges button.active { color: var(--fg); background: color-mix(in srgb, var(--fg) 14%, transparent); box-shadow: 0 1px 3px #0002; }
+  #dates:not([hidden]) { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  #dates input, #dates button { background: var(--pane); border: 1px solid var(--line); border-radius: 6px; padding: 4px 7px; }
   .dims { display: inline-flex; padding: 2px; border: 1px solid var(--line); border-radius: 8px; background: var(--pane); }
   .dims button { padding: 3px 9px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font-size: 10px; }
   .dims button.active { background: var(--accent); color: var(--accent-fg, #fff); }
@@ -72,14 +79,14 @@
   .chart-guide { stroke: var(--muted); stroke-dasharray: 3 4; stroke-width: 1; vector-effect: non-scaling-stroke; opacity: 0; }
   .chart-dot { stroke: var(--pane, transparent); stroke-width: 2; vector-effect: non-scaling-stroke; opacity: 0; }
   .chart-tooltip { position: absolute; left: 0; top: 0; transform: translate(-50%, -108%); min-width: 220px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px;
-    background: var(--card, var(--pane)); color: var(--fg); font-size: 10px; white-space: nowrap; pointer-events: none; opacity: 0; transition: opacity .1s; z-index: 2; box-shadow: 0 8px 24px rgba(0,0,0,.2); }
+    background: light-dark(#fff, #26262b); color: var(--fg); font-size: 12px; white-space: nowrap; pointer-events: none; opacity: 0; transition: opacity .1s; z-index: 2; box-shadow: 0 8px 24px rgba(0,0,0,.2); }
   .chart-tooltip-head { font-size: 11px; font-weight: 650; margin-bottom: 5px; }
   .chart-tooltip-row, .chart-tooltip-total { display: flex; align-items: center; gap: 6px; line-height: 1.7; }
   .chart-tooltip-row .value, .chart-tooltip-total .value { margin-left: auto; }
   .chart-tooltip-dot { width: 9px; height: 9px; border-radius: 3px; flex: none; }
   .chart-tooltip-total { border-top: 1px solid var(--line); margin-top: 4px; padding-top: 4px; color: var(--muted); }
   .chart-tooltip.on, .chart-guide.on, .chart-dot.on { opacity: 1; }
-  .axis { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 3px; margin-top: 6px; }
+  .axis { display: flex; justify-content: space-between; margin-top: 6px; }
   .axis span { font-size: 10px; color: var(--faint); }
   .axis span:last-child { text-align: right; }
   .chart-tip { min-height: 14px; margin-top: 4px; color: var(--muted); font-size: 10px; }
@@ -191,6 +198,14 @@
   </section>
 
   <section class="card">
+    <div class="range-tools">
+      <div id="ranges" class="dims"></div>
+      <form id="dates" hidden>
+        <input id="from" type="date" required> – <input id="to" type="date" required>
+        <button id="applyDates" type="submit">应用</button>
+      </form>
+      <span id="usageState" role="status"></span>
+    </div>
     <div class="head">
       <b id="chartTitle">今日 Token</b>
       <div class="dim-pick">

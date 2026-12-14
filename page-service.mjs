@@ -15,7 +15,8 @@ import { authAccountScope, describeAccountProxy, readMagpieProxies, readZenFreeA
 import { isPausedSlot, readClashSubscriptions } from "./clash-subscriptions.mjs";
 import { accountHealth, coolingScopes, cooldownText, cooldownTextZh, readHealth } from "./proxy-health.mjs";
 import { buildDoctorReport, doctorFindingText, formatDoctorReport } from "./doctor.mjs";
-import { accountTokenStats, channelTokenStats, refreshTokenPanelData } from "./usage-stats.mjs";
+import { accountTokenStats, refreshTokenPanelData } from "./usage-stats.mjs";
+import { dashboardUsage } from "./usage-history.mjs";
 import { captureBindings } from "./binding-history.mjs";
 import { readSubscriptionLogs } from "./subscription-logs.mjs";
 
@@ -171,6 +172,7 @@ function accountSummary(magpieDir, lang = "en") {
       name: a.accountName || a.slotKey,
       slotKey: a.slotKey,
       user: a.accountName,
+      node: nodeName,
       proxy,
       exitIp,
       today: used.get(a.lowerName) || 0,
@@ -248,8 +250,8 @@ export function startZenPageService({ magpieDir, input = {}, options = {} }) {
         const key = String(url.searchParams.get("key") || "");
         refreshTokenPanelData(state.magpieDir, { provider: PROVIDER });
         const history = captureBindings(state.magpieDir);
-        const stats = channelTokenStats(state.magpieDir, { provider: PROVIDER, dim, key, history });
-        return json(res, 200, stats ?? { day: "", total: 0, hours: new Array(24).fill(0), accounts: 0, dim, key, groups: [] });
+        const stats = await dashboardUsage(state.magpieDir, { ...Object.fromEntries(url.searchParams), dim, key, history, now: Date.now() });
+        return stats ? json(res, 200, stats) : json(res, 400, { error: "Invalid date range" });
       }
       if (url.pathname === "/api/proxies" && req.method === "GET") {
         const lang = url.searchParams.get("lang") === "zh" ? "zh" : "en";
