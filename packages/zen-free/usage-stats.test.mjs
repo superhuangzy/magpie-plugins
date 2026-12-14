@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { dashboardUsage } from "./usage-history.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -153,6 +154,54 @@ test("a provider's hourly totals come from all accounts in the local day", () =>
     assert.equal(stats.hours[14], 5_000_000);
     assert.equal(stats.hours[23], 500_000);
     assert.equal(stats.hours.reduce((a, b) => a + b, 0), stats.total);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("dashboard periods include calendar endpoints and rolling hours, and reload appended records", async () => {
+  const dir = makeDir([
+    line({ t: "2026-01-01T12:00:00", in: 1 }),
+    line({ t: "2026-11-12T00:00:00", in: 2 }),
+    line({ t: "2026-12-05T00:00:00", in: 4 }),
+    line({ t: "2026-12-10T22:29:59", in: 8 }),
+    line({ t: "2026-12-10T22:30:00", in: 16 }),
+    line({ in: 32 }),
+  ]);
+  const query = (range, from, to) => dashboardUsage(dir, { now: NOW, range, from, to });
+  try {
+    for (const [range, total, count] of [["today", 32, 24], ["24h", 48, 24], ["7d", 60, 7], ["30d", 62, 30], ["all", 63, 12]]) {
+      const result = await query(range);
+      assert.equal(result.total, total);
+      assert.equal(result.labels.length, count);
+      assert.equal(result.models[0].hours.reduce((sum, value) => sum + value, 0), total);
+    }
+    assert.equal((await query("custom", "2026-12-05", "2026-12-10")).total, 28);
+    assert.equal(await query("custom", "2026-02-30", "2026-12-10"), null);
+    assert.equal(await query("custom", "2026-12-11", "2026-12-09"), null);
+    appendFileSync(join(dir, "usage.jsonl"), line({ in: 64 }));
+    assert.equal((await query("today")).total, 96);
+    appendFileSync(join(dir, "usage.jsonl"), `\n${line({ in: 128 })}\n`);
+    assert.equal((await query("today")).total, 224);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("historical filters use the active binding and keep unrecorded nodes unknown", async () => {
+  const dir = makeDir([line({ in: 1 }), line({ t: "2026-12-11T12:00:00", in: 2 }), line({ t: "2026-12-11T13:00:00", in: 4 })]);
+  const change = Date.parse("2026-12-11T13:00:00");
+  const history = { accounts: { [ACCOUNT.toLowerCase()]: [
+    { from: change - 3600000, to: change, node: "old", exitIp: "one" },
+    { from: change, node: "new", exitIp: "two" },
+  ] } };
+  try {
+    for (const [dim, key, expected] of [["node", "未知节点", 1], ["node", "old", 2], ["exit", "two", 4]]) {
+      const result = await dashboardUsage(dir, { history, dim, key, now: NOW });
+      assert.equal(result.total, expected);
+      assert.equal(result.allocations[0].total, expected);
+      assert.equal(result.requests.reduce((sum, count) => sum + count, 0), 1);
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

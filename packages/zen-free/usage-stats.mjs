@@ -39,7 +39,7 @@ function pad2(n) {
   return String(n).padStart(2, "0");
 }
 
-function dayKey(ms) {
+export function dayKey(ms) {
   const d = new Date(ms);
   if (!Number.isFinite(d.getTime())) return "";
   return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
@@ -59,7 +59,7 @@ function zeroHours() {
   return new Array(24).fill(0);
 }
 
-function rowTokens(row) {
+export function rowTokens(row) {
   const inTok = tokens(row.in);
   const outTok = tokens(row.out);
   const cache = tokens(row.cache_read) + tokens(row.cache_write);

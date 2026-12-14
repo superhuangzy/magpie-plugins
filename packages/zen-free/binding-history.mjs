@@ -10,8 +10,8 @@ import { describeAccountProxy, readZenFreeAccounts } from "./magpie-proxies.mjs"
 import { readClashSubscriptions } from "./clash-subscriptions.mjs";
 
 const FILE = "zen-free-binding-history.json";
-const KEEP_MS = 2 * 24 * 60 * 60 * 1000;
-const MAX_ENTRIES = 200;
+const KEEP_MS = 31 * 24 * 60 * 60 * 1000;
+const MAX_ENTRIES = 10000;
 
 export function bindingHistoryPath(magpieDir) {
   return join(magpieDir, FILE);

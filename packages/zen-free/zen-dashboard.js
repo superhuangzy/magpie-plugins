@@ -25,6 +25,10 @@
   let tableMode = "node";
   let selectedKey = "";
   let currentUsage = null;
+  let usageRequest = 0;
+  let period = { range: "today" };
+  const ranges = { today: say("Today", "今天"), "24h": say("24 hours", "24 小时"), "7d": say("7 days", "7 天"), "30d": say("30 days", "30 天"), all: say("All time", "全部"), custom: say("Custom", "自定义") };
+  const storageKey = "zen-free-usage-range";
   let filteredRows = [];
   let page = 1;
   let logPage = 1;
@@ -208,12 +212,13 @@
   }
 
   function showChartPoint(index) {
+    $("chart").dataset.index = index;
     const p = chartPoints[index];
     if (!p) return;
     const tooltip = $("chartTooltip");
     const head = document.createElement("div");
     head.className = "chart-tooltip-head";
-    head.textContent = `${pad(p.hour)}:00`;
+    head.textContent = currentUsage.labels[index];
     tooltip.replaceChildren(head);
     let total = 0;
     for (const series of chartSeries) {
@@ -242,8 +247,10 @@
     summaryValue.textContent = `${fmt(total)} · ${fmtRequests((currentUsage?.requests || [])[p.hour] || 0)} ${say("requests", "个请求")}`;
     summary.append(summaryLabel, summaryValue);
     tooltip.append(summary);
-    $("chartTooltip").style.left = `${Math.max(8, Math.min(92, (p.x / 1000) * 100))}%`;
-    $("chartTooltip").style.top = `${(p.y / 180) * 100}%`;
+    const width = $("chartWrap").clientWidth;
+    const half = tooltip.offsetWidth / 2;
+    tooltip.style.left = `${Math.max(half, Math.min(width - half, p.x * width / 1000))}px`;
+    tooltip.style.top = `${tooltip.offsetHeight * 1.08}px`;
     tooltip.classList.add("on");
     const guide = $("chartGuide");
     guide.setAttribute("x1", p.x);
@@ -252,12 +259,12 @@
     for (const series of chartSeries) {
       const point = series.points[index];
       const dot = $(series.dotId);
-      if (!dot || !point || !series.values[p.hour]) continue;
+      dot.classList.toggle("on", !!series.values[index]);
+      if (!series.values[index]) continue;
       dot.setAttribute("cx", point.x);
       dot.setAttribute("cy", point.y);
-      dot.classList.add("on");
     }
-    $("chartTip").textContent = `${pad(p.hour)}:00–${pad(p.hour)}:59 · ${fmt(total)} ${say("tokens", "Token")} · ${fmtRequests((currentUsage?.requests || [])[p.hour] || 0)} ${say("requests", "个请求")}`;
+    $("chartTip").textContent = `${head.textContent} · ${summaryValue.textContent}`;
   }
 
   function bindChartHover() {
@@ -272,23 +279,22 @@
       $("chartTooltip").classList.remove("on");
       $("chartGuide").classList.remove("on");
       for (const series of chartSeries) $(series.dotId)?.classList.remove("on");
-      $("chartTip").textContent = say("Hover the line for that hour's tokens", "鼠标悬浮曲线查看该小时 Token");
+      $("chartTip").textContent = say("Hover for model usage", "悬浮查看各模型用量与请求数");
     };
   }
 
   function draw(d = {}) {
-    const hours = Array.isArray(d.hours) && d.hours.length === 24
-      ? d.hours.map((x) => Math.max(0, Number(x) || 0))
-      : new Array(24).fill(0);
+    const hours = d.hours;
+    const position = (index) => index * 1000 / (hours.length - 1);
     const colors = ["#36d399", "#9f83ff", "#f472b6", "#38bdf8", "#fbbf24", "#a78bfa"];
     const sourceSeries = Array.isArray(d.models) && d.models.length
       ? d.models.map((s) => ({ name: s.name || say("Unknown model", "未知模型"), values: s.hours }))
       : [{ name: say("Total", "合计"), values: hours }];
-    const peak = Math.max(1, ...sourceSeries.flatMap((s) => s.values || []));
-    chartPoints = hours.map((v, h) => ({ hour: h, value: v, x: (h / 23) * 1000, y: 172 - (v / peak) * 160 }));
+    const peak = sourceSeries.reduce((max, series) => Math.max(max, ...series.values), 1);
+    chartPoints = hours.map((value, hour) => ({ hour, x: position(hour) }));
     chartSeries = sourceSeries.map((s, index) => {
-      const values = Array.isArray(s.values) && s.values.length === 24 ? s.values.map((x) => Math.max(0, Number(x) || 0)) : new Array(24).fill(0);
-      const points = values.map((v, h) => ({ hour: h, value: v, x: (h / 23) * 1000, y: 172 - (v / peak) * 160 }));
+      const values = s.values;
+      const points = values.map((value, index) => ({ x: position(index), y: 172 - (value / peak) * 160 }));
       return { ...s, values, points, color: colors[index % colors.length], dotId: `chartDot${index}` };
     });
     const svg = $("chart");
@@ -305,17 +311,20 @@
     }
     parts.push(svgEl("line", { id: "chartGuide", x1: 0, x2: 0, y1: 8, y2: 180, class: "chart-guide" }));
     svg.replaceChildren(...parts);
-    svg.setAttribute("aria-label", say("Tokens used by hour today", "今日每小时 Token 趋势"));
+    svg.setAttribute("aria-label", say("Token usage", "Token 用量趋势"));
     bindChartHover();
-    $("axis").replaceChildren(...[0, 6, 12, 18, 23].map((h) => {
+    const ticks = Math.min(hours.length, svg.clientWidth < 480 ? 4 : 7);
+    $("axis").replaceChildren(...Array.from({ length: ticks }, (_, tick) => {
       const s = document.createElement("span");
-      s.textContent = `${pad(h)}:00`;
+      const label = d.labels[Math.round(tick * (hours.length - 1) / (ticks - 1))];
+      s.textContent = label.length === 7 ? label : label.slice(-5);
       return s;
     }));
     $("day").textContent = d.day || "";
     $("total").textContent = fmt(d.total ?? hours.reduce((a, b) => a + b, 0));
-    $("unit").textContent = say("tokens today", "今日 Token");
-    if (!$("chartTip").textContent) $("chartTip").textContent = say("Hover the line for that hour's tokens", "鼠标悬浮曲线查看该小时 Token");
+    $("unit").textContent = `Token · ${d.requests.reduce((sum, count) => sum + count, 0).toLocaleString()} ${say("requests", "个请求")}`;
+    if ($("chartTooltip").classList.contains("on")) showChartPoint(Math.min(hours.length - 1, Number(svg.dataset.index || 0)));
+    else svg.onpointerleave();
   }
 
   function renderAccountPage() {
@@ -354,12 +363,13 @@
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "acct-refresh";
+      btn.disabled = !a.liveUsers.length;
       btn.textContent = "↻";
       btn.title = say("Refresh these accounts", "刷新该节点下的账号");
       btn.onclick = async () => {
         btn.disabled = true;
         try {
-          for (const user of a.users) {
+          for (const user of a.liveUsers) {
             const r = await api(`api/refresh?user=${encodeURIComponent(user)}`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
             if (r.error) throw new Error(r.error);
           }
@@ -411,14 +421,17 @@
       const secondary = String((byExit ? a.proxy : a.exitIp) || "—");
       let g = groups.get(primary);
       if (!g) {
-        g = { primary, secondary, today: 0, status: "available", detail: a.detail || "", users: [], count: 0 };
+        g = { primary, secondary, others: new Set(), today: 0, status: a.status, detail: a.detail || "", users: [], liveUsers: [], count: 0 };
         groups.set(primary, g);
       }
       g.today += Number(a.today) || 0;
+      g.others.add(secondary);
+      g.secondary = [...g.others].join("、");
       g.count++;
       const name = a.user || a.name || "";
       if (name && !g.users.includes(name)) g.users.push(name);
-      const rank = { available: 0, cooling: 1, paused: 2 };
+      if (name && a.status !== "historical" && !g.liveUsers.includes(name)) g.liveUsers.push(name);
+      const rank = { historical: 0, available: 1, cooling: 2, paused: 3 };
       if ((rank[a.status] || 0) > (rank[g.status] || 0)) {
         g.status = a.status || "available";
         g.detail = a.detail || "";
@@ -448,9 +461,16 @@
   }
 
   function applyAccountFilter() {
-    let rows = Array.isArray(allAccountData.accounts) ? allAccountData.accounts.slice() : [];
-    const names = dim === "all" ? null : new Set(currentUsage?.focus?.accountNames || []);
-    if (names) rows = rows.filter((a) => names.has(a.user || a.name));
+    if (!currentUsage) return;
+    const live = new Map(allAccountData.accounts.map((account) => [account.user.toLowerCase(), account]));
+    const rows = currentUsage.allocations.map((item) => {
+      const account = live.get(item.user.toLowerCase());
+      return { ...item, user: account?.user || item.user, today: item.total, status: account?.status || "historical", detail: account?.detail || say("Historical", "历史账号") };
+    });
+    if (currentUsage.dim === "all" && currentUsage.range === "today") {
+      const used = new Set(rows.map((item) => item.user));
+      for (const account of live.values()) if (!used.has(account.user)) rows.push({ ...account, proxy: account.node || account.proxy, today: 0 });
+    }
     drawAccounts({ ...allAccountData, accounts: rows });
   }
 
@@ -489,13 +509,13 @@
     }
     $("thPrimary").textContent = tableMode === "exit" ? say("Exit address", "出口 IP") : say("Proxy node", "代理节点");
     $("thSecondary").textContent = tableMode === "exit" ? say("Proxy node", "代理节点") : say("Exit address", "出口地址");
-    $("thToday").textContent = say("Today", "今日");
-    $("thStatus").textContent = say("Status", "状态");
+    $("thToday").textContent = "Token";
+    $("thStatus").textContent = say("Current status", "当前状态");
     $("thAccounts").textContent = say("Accounts (carriers)", "账号（载体）");
     $("acctSearch").placeholder = say("Search node / exit / account / status…", "搜索节点 / 出口 / 账号 / 状态…");
-    $("sub").textContent = say("OpenCode Zen Free · today's tokens by local hour", "OpenCode Zen Free · 今日 Token 按本地小时统计");
-    $("chartTitle").textContent = say("Today's tokens", "今日 Token");
-    $("note").textContent = say("From Magpie's usage.jsonl; only actual use counts.", "数据来自 Magpie 的 usage.jsonl；只统计实际用量。");
+    $("sub").textContent = say("OpenCode Zen Free · Local time", "OpenCode Zen Free · 按本地时间统计");
+    $("chartTitle").textContent = say("Token usage", "Token 用量");
+    $("note").textContent = say("Source: usage.jsonl. Missing historical bindings are grouped as unknown.", "数据来自 Magpie 的 usage.jsonl。缺少历史绑定的用量归入未知节点或未知出口。");
     $("sync").textContent = say("Sync Magpie proxies", "同步 Magpie 代理账号");
     $("doctor").textContent = say("Health report", "体检报告");
     $("syncTitle").textContent = say("Sync Magpie proxies", "同步 Magpie 代理账号");
@@ -522,19 +542,72 @@
     }
   }
 
-  async function refresh() {
+  function choosePeriod(next) {
+    period = next;
+    page = 1;
+    try { localStorage.setItem(storageKey, JSON.stringify(period)); } catch {}
+    for (const button of $("ranges").children) {
+      button.classList.toggle("active", button.dataset.range === period.range);
+      button.setAttribute("aria-pressed", button.dataset.range === period.range);
+    }
+    $("dates").hidden = period.range !== "custom";
+    $("usageState").textContent = say("Loading…", "加载中…");
+    refresh();
+  }
+
+  function setupRanges() {
+    const date = new Date();
+    const today = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
     try {
-      const params = new URLSearchParams({ dim });
+      const saved = JSON.parse(localStorage.getItem(storageKey));
+      if (Object.hasOwn(ranges, saved?.range)) {
+        if (saved.range !== "custom") period = { range: saved.range };
+        else if (saved.from && saved.from <= saved.to && saved.to <= today) period = { range: "custom", from: saved.from, to: saved.to };
+      }
+    } catch {}
+    for (const [range, text] of Object.entries(ranges)) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.dataset.range = range;
+      button.textContent = text;
+      button.onclick = () => {
+        if (range === "custom") {
+          $("dates").hidden = false;
+          $("from").focus();
+        } else choosePeriod({ range });
+      };
+      $("ranges").append(button);
+    }
+    for (const id of ["from", "to"]) {
+      $(id).max = today;
+      $(id).value = period[id] || today;
+      $(id).setAttribute("aria-label", id === "from" ? say("From", "开始日期") : say("To", "结束日期"));
+    }
+    $("applyDates").textContent = say("Apply", "应用");
+    $("dates").oninput = () => { $("to").min = $("from").value; };
+    $("dates").onsubmit = (event) => {
+      event.preventDefault();
+      choosePeriod({ range: "custom", from: $("from").value, to: $("to").value });
+    };
+    choosePeriod(period);
+  }
+
+  async function refresh() {
+    const request = ++usageRequest;
+    try {
+      const params = new URLSearchParams({ dim, ...period });
       if (selectedKey) params.set("key", selectedKey);
       const d = await api(`api/usage?${params}`);
+      if (request !== usageRequest) return;
       const wanted = selectedKey;
       renderGroupPick(d);
       if (dim !== "all" && d.groups?.length && wanted !== selectedKey) return await refresh();
       currentUsage = d;
+      $("usageState").textContent = d.allocations.length ? "" : say("No usage", "该时段暂无用量");
       draw(d);
       applyAccountFilter();
     } catch (error) {
-      $("status").textContent = say("Couldn't read usage", "读取用量失败") + `: ${error.message}`;
+      if (request === usageRequest) $("usageState").textContent = say("Couldn't read usage", "读取用量失败") + `: ${error.message}`;
     }
   }
 
@@ -739,7 +812,9 @@
     if (document.hidden) { if (timer) { clearInterval(timer); timer = 0; } }
     else { refreshPage(); if (!timer) timer = setInterval(refreshPage, 5000); }
   });
-  refreshPage();
+  setupRanges();
+  refreshAccounts();
+  refreshLogs();
   timer = setInterval(refreshPage, 5000);
   if (q.get("action") === "sync") sync();
   else if (q.get("action") === "doctor") doctor();
