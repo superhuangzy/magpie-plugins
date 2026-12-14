@@ -585,9 +585,14 @@
     }
     $("applyDates").textContent = say("Apply", "应用");
     $("dates").oninput = () => { $("to").min = $("from").value; };
-    $("dates").onsubmit = (event) => {
-      event.preventDefault();
+    $("applyDates").onclick = () => {
+      if (!$("from").reportValidity() || !$("to").reportValidity()) return;
       choosePeriod({ range: "custom", from: $("from").value, to: $("to").value });
+    };
+    $("dates").onkeydown = (event) => {
+      if (event.key !== "Enter" || event.target.tagName !== "INPUT") return;
+      event.preventDefault();
+      $("applyDates").click();
     };
     choosePeriod(period);
   }
