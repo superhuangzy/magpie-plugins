@@ -17,6 +17,7 @@
   const PAGE_SIZE = 10;
   let timer = 0;
   let chartPoints = [];
+  let chartSeries = [];
   let accountRows = [];
   let allAccountData = { accounts: [] };
   let proxyRows = [];
@@ -167,6 +168,13 @@
     return `${d ? s.replace(/\.?0+$/, "") : s}M`;
   }
 
+  function fmtRequests(n) {
+    const v = Math.max(0, Number(n) || 0);
+    if (v < 1000) return String(v);
+    if (v < 1000000) return `${(v / 1000).toFixed(v < 10000 ? 1 : 0).replace(/\.0$/, "")}K`;
+    return `${(v / 1000000).toFixed(1).replace(/\.0$/, "")}M`;
+  }
+
   async function api(path, init = {}) {
     const r = await fetch(path, init);
     const type = r.headers.get("content-type") || "";
@@ -202,20 +210,54 @@
   function showChartPoint(index) {
     const p = chartPoints[index];
     if (!p) return;
-    const when = `${pad(p.hour)}:00–${pad(p.hour)}:59 · ${fmt(p.value)} tokens`;
-    $("chartTooltip").textContent = when;
+    const tooltip = $("chartTooltip");
+    const head = document.createElement("div");
+    head.className = "chart-tooltip-head";
+    head.textContent = `${pad(p.hour)}:00`;
+    tooltip.replaceChildren(head);
+    let total = 0;
+    for (const series of chartSeries) {
+      const value = Number(series.values[p.hour]) || 0;
+      if (!value) continue;
+      total += value;
+      const row = document.createElement("div");
+      row.className = "chart-tooltip-row";
+      const dot = document.createElement("span");
+      dot.className = "chart-tooltip-dot";
+      dot.style.background = series.color;
+      const label = document.createElement("span");
+      label.textContent = series.name;
+      const amount = document.createElement("span");
+      amount.className = "value";
+      amount.textContent = fmt(value);
+      row.append(dot, label, amount);
+      tooltip.append(row);
+    }
+    const summary = document.createElement("div");
+    summary.className = "chart-tooltip-total";
+    const summaryLabel = document.createElement("span");
+    summaryLabel.textContent = say("Total", "合计");
+    const summaryValue = document.createElement("span");
+    summaryValue.className = "value";
+    summaryValue.textContent = `${fmt(total)} · ${fmtRequests((currentUsage?.requests || [])[p.hour] || 0)} ${say("requests", "个请求")}`;
+    summary.append(summaryLabel, summaryValue);
+    tooltip.append(summary);
     $("chartTooltip").style.left = `${Math.max(8, Math.min(92, (p.x / 1000) * 100))}%`;
     $("chartTooltip").style.top = `${(p.y / 180) * 100}%`;
-    $("chartTooltip").classList.add("on");
+    tooltip.classList.add("on");
     const guide = $("chartGuide");
     guide.setAttribute("x1", p.x);
     guide.setAttribute("x2", p.x);
     guide.classList.add("on");
-    const dot = $("chartDot");
-    dot.setAttribute("cx", p.x);
-    dot.setAttribute("cy", p.y);
-    dot.classList.add("on");
-    $("chartTip").textContent = when;
+    for (const series of chartSeries) {
+      const point = series.points[index];
+      const dot = $(series.dotId);
+      if (!dot || !point || !series.values[p.hour]) continue;
+      dot.setAttribute("cx", point.x);
+      dot.setAttribute("cy", point.y);
+      dot.classList.add("on");
+    }
+    $("chartTip").textContent = `${pad(p.hour)}:00–${pad(p.hour)}:59 · ${fmt(total)} ${say("tokens", "Token")} · ${fmtRequests((currentUsage?.requests || [])[p.hour] || 0)} ${say("requests", "个请求")}`;
   }
 
   function bindChartHover() {
@@ -229,7 +271,7 @@
     svg.onpointerleave = () => {
       $("chartTooltip").classList.remove("on");
       $("chartGuide").classList.remove("on");
-      $("chartDot").classList.remove("on");
+      for (const series of chartSeries) $(series.dotId)?.classList.remove("on");
       $("chartTip").textContent = say("Hover the line for that hour's tokens", "鼠标悬浮曲线查看该小时 Token");
     };
   }
@@ -238,19 +280,30 @@
     const hours = Array.isArray(d.hours) && d.hours.length === 24
       ? d.hours.map((x) => Math.max(0, Number(x) || 0))
       : new Array(24).fill(0);
-    const peak = Math.max(1, ...hours);
+    const colors = ["#36d399", "#9f83ff", "#f472b6", "#38bdf8", "#fbbf24", "#a78bfa"];
+    const sourceSeries = Array.isArray(d.models) && d.models.length
+      ? d.models.map((s) => ({ name: s.name || say("Unknown model", "未知模型"), values: s.hours }))
+      : [{ name: say("Total", "合计"), values: hours }];
+    const peak = Math.max(1, ...sourceSeries.flatMap((s) => s.values || []));
     chartPoints = hours.map((v, h) => ({ hour: h, value: v, x: (h / 23) * 1000, y: 172 - (v / peak) * 160 }));
-    const path = smoothPath(chartPoints);
-    const area = path ? `${path} L 1000 180 L 0 180 Z` : "";
+    chartSeries = sourceSeries.map((s, index) => {
+      const values = Array.isArray(s.values) && s.values.length === 24 ? s.values.map((x) => Math.max(0, Number(x) || 0)) : new Array(24).fill(0);
+      const points = values.map((v, h) => ({ hour: h, value: v, x: (h / 23) * 1000, y: 172 - (v / peak) * 160 }));
+      return { ...s, values, points, color: colors[index % colors.length], dotId: `chartDot${index}` };
+    });
     const svg = $("chart");
     const parts = [];
     for (const y of [12, 68, 124, 180]) {
       parts.push(svgEl("line", { x1: 0, x2: 1000, y1: y, y2: y, class: "chart-grid" }));
     }
-    parts.push(svgEl("path", { d: area, class: "chart-area" }));
-    parts.push(svgEl("path", { d: path, class: "chart-line" }));
+    for (const series of chartSeries) {
+      const path = smoothPath(series.points);
+      const area = path ? `${path} L 1000 180 L 0 180 Z` : "";
+      parts.push(svgEl("path", { d: area, class: "chart-area", fill: series.color }));
+      parts.push(svgEl("path", { d: path, class: "chart-line", stroke: series.color }));
+      parts.push(svgEl("circle", { id: series.dotId, cx: 0, cy: 0, r: 4, class: "chart-dot", fill: series.color }));
+    }
     parts.push(svgEl("line", { id: "chartGuide", x1: 0, x2: 0, y1: 8, y2: 180, class: "chart-guide" }));
-    parts.push(svgEl("circle", { id: "chartDot", cx: 0, cy: 0, r: 5, class: "chart-dot" }));
     svg.replaceChildren(...parts);
     svg.setAttribute("aria-label", say("Tokens used by hour today", "今日每小时 Token 趋势"));
     bindChartHover();
@@ -266,6 +319,8 @@
   }
 
   function renderAccountPage() {
+    const pages = Math.max(1, Math.ceil(filteredRows.length / PAGE_SIZE));
+    page = Math.min(page, pages);
     const start = (page - 1) * PAGE_SIZE;
     const shown = filteredRows.slice(start, start + PAGE_SIZE);
     const showAccounts = filteredRows.some((g) => g.users.length > 1);
@@ -319,8 +374,6 @@
       tr.append(primary, secondary, mid, status, ...(showAccounts ? [accounts] : []), act);
       return tr;
     }));
-    const pages = Math.max(1, Math.ceil(filteredRows.length / PAGE_SIZE));
-    page = Math.min(page, pages);
     const numbers = [];
     for (let i = 1; i <= pages; i++) {
       if (pages <= 7 || i === 1 || i === pages || Math.abs(i - page) <= 1) numbers.push(i);
@@ -380,7 +433,6 @@
     filteredRows = term
       ? rows.filter((a) => [a.primary, a.secondary, a.users.join(" "), a.detail, a.status].some((v) => String(v || "").toLowerCase().includes(term)))
       : rows;
-    page = 1;
     renderAccountPage();
   }
 
@@ -427,7 +479,7 @@
   }
 
   function words() {
-    $("title").textContent = say("Zen Usage Board", "Zen 用量面板");
+    document.title = $("title").textContent = say("Zen Usage Statistics", q.get("lang") === "zh-TW" ? "Zen用量統計" : "Zen用量统计");
     $("accountsTitle").textContent = tableMode === "exit"
       ? say("Egress usage", "出口用量")
       : say("Node usage", "节点用量");
@@ -642,6 +694,7 @@
     const b = event.target.closest("button[data-dim]");
     if (!b || b.dataset.dim === dim) return;
     dim = b.dataset.dim;
+    page = 1;
     selectedKey = "";
     if (dim === "node" || dim === "exit") tableMode = dim;
     for (const x of $("dimTabs").querySelectorAll("button")) x.classList.toggle("active", x === b);
@@ -649,15 +702,16 @@
     filterAccounts();
     refresh();
   };
-  $("groupPick").onchange = (event) => { selectedKey = event.target.value; refresh(); };
+  $("groupPick").onchange = (event) => { selectedKey = event.target.value; page = 1; refresh(); };
   $("tableModes").onclick = (event) => {
     const b = event.target.closest("button[data-mode]");
     if (!b || b.dataset.mode === tableMode) return;
     tableMode = b.dataset.mode;
+    page = 1;
     words();
     filterAccounts();
   };
-  $("acctSearch").oninput = filterAccounts;
+  $("acctSearch").oninput = () => { page = 1; filterAccounts(); };
   $("prevPage").onclick = () => { if (page > 1) { page--; renderAccountPage(); } };
   $("nextPage").onclick = () => { if (page * PAGE_SIZE < filteredRows.length) { page++; renderAccountPage(); } };
   $("sync").onclick = sync;

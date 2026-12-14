@@ -66,12 +66,18 @@
   .chart-wrap { position: relative; height: 168px; margin-top: 4px; border-bottom: 1px solid var(--line); }
   .chart-svg { display: block; width: 100%; height: 100%; overflow: visible; }
   .chart-grid { stroke: var(--line); stroke-dasharray: 3 5; stroke-width: 1; vector-effect: non-scaling-stroke; }
-  .chart-area { fill: var(--accent); opacity: .12; }
-  .chart-line { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+  .chart-axis-label { fill: var(--faint); font-size: 10px; }
+  .chart-area { opacity: .09; }
+  .chart-line { fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
   .chart-guide { stroke: var(--muted); stroke-dasharray: 3 4; stroke-width: 1; vector-effect: non-scaling-stroke; opacity: 0; }
-  .chart-dot { fill: var(--accent); stroke: var(--pane, transparent); stroke-width: 2; vector-effect: non-scaling-stroke; opacity: 0; }
-  .chart-tooltip { position: absolute; left: 0; top: 0; transform: translate(-50%, -115%); padding: 4px 8px; border: 1px solid var(--line); border-radius: 7px;
-    background: var(--card, var(--pane)); color: var(--fg); font-size: 10px; white-space: nowrap; pointer-events: none; opacity: 0; transition: opacity .1s; z-index: 2; }
+  .chart-dot { stroke: var(--pane, transparent); stroke-width: 2; vector-effect: non-scaling-stroke; opacity: 0; }
+  .chart-tooltip { position: absolute; left: 0; top: 0; transform: translate(-50%, -108%); min-width: 220px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px;
+    background: var(--card, var(--pane)); color: var(--fg); font-size: 10px; white-space: nowrap; pointer-events: none; opacity: 0; transition: opacity .1s; z-index: 2; box-shadow: 0 8px 24px rgba(0,0,0,.2); }
+  .chart-tooltip-head { font-size: 11px; font-weight: 650; margin-bottom: 5px; }
+  .chart-tooltip-row, .chart-tooltip-total { display: flex; align-items: center; gap: 6px; line-height: 1.7; }
+  .chart-tooltip-row .value, .chart-tooltip-total .value { margin-left: auto; }
+  .chart-tooltip-dot { width: 9px; height: 9px; border-radius: 3px; flex: none; }
+  .chart-tooltip-total { border-top: 1px solid var(--line); margin-top: 4px; padding-top: 4px; color: var(--muted); }
   .chart-tooltip.on, .chart-guide.on, .chart-dot.on { opacity: 1; }
   .axis { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 3px; margin-top: 6px; }
   .axis span { font-size: 10px; color: var(--faint); }
@@ -168,7 +174,7 @@
 <div class="wrap">
   <header class="page-head">
     <div>
-      <h1 id="title">Zen 用量面板</h1>
+      <h1 id="title">Zen用量统计</h1>
       <div class="sub" id="sub">OpenCode Zen Free · 今日 Token 按本地小时统计</div>
     </div>
     <div class="head-actions">
