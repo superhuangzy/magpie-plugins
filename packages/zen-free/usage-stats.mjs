@@ -11,6 +11,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { bindingAt } from "./binding-history.mjs";
+import { bootstrapProvider } from "./models.mjs";
 
 // usage.jsonl is append-only. The rows we need are at the end, so a large file
 // only needs its tail; 64 MiB covers a month of ordinary use and keeps a card
@@ -165,7 +166,7 @@ function readPeriod(magpieDir, provider, now) {
     }
     addRow(account.today, row);
     addHour(account.hours, at, row);
-    account.rows.push({ at, total: rowTokens(row).total });
+    account.rows.push({ at, total: rowTokens(row).total, model: String(row.model || "").trim() });
   }
 
   cache = { path, provider, at: now, accounts };
@@ -228,26 +229,38 @@ export function channelTokenStats(magpieDir, { now = Date.now(), provider, dim =
   // Attribute each row to the binding that was live when it was served. A
   // missing snapshot (first run) falls back to the earliest known binding.
   const groups = new Map();
+  const models = new Map();
+  const requests = zeroHours();
+  const focused = (dim === "node" || dim === "exit") && key;
   for (const account of accounts.values()) {
     for (const row of account.rows) {
-      if (!row.total) continue;
       const binding = bindingAt(history, account.accountName, row.at);
       const raw = dim === "exit" ? binding?.exitIp : binding?.node || binding?.proxy;
       const groupKey = String(raw || (dim === "exit" ? "未知出口" : "未知节点"));
+      const hour = new Date(row.at).getHours();
+      if (!focused || groupKey === key) {
+        requests[hour]++;
+        if (row.total) {
+          const model = row.model || "unknown";
+          if (!models.has(model)) models.set(model, zeroHours());
+          models.get(model)[hour] += row.total;
+        }
+      }
+      if (!row.total) continue;
       let group = groups.get(groupKey);
       if (!group) {
         group = { key: groupKey, total: 0, hours: zeroHours(), accounts: new Set(), proxy: dim === "node" ? binding?.sub || "" : "" };
         groups.set(groupKey, group);
       }
       group.total += row.total;
-      group.hours[new Date(row.at).getHours()] += row.total;
+      group.hours[hour] += row.total;
       group.accounts.add(account.accountName);
     }
   }
   out.groups = [...groups.values()]
     .map((g) => ({ ...g, accounts: g.accounts.size, accountNames: [...g.accounts] }))
     .sort((a, b) => b.total - a.total || a.key.localeCompare(b.key));
-  if ((dim === "node" || dim === "exit") && key) {
+  if (focused) {
     const picked = out.groups.find((g) => g.key === key);
     if (picked) {
       out.total = picked.total;
@@ -255,6 +268,10 @@ export function channelTokenStats(magpieDir, { now = Date.now(), provider, dim =
       out.accounts = picked.accounts;
       out.focus = { key: picked.key, proxy: picked.proxy, accountNames: picked.accountNames };
     }
+  }
+  if (!focused || out.focus) {
+    out.requests = requests;
+    out.models = Array.from(models, ([id, hours]) => ({ name: bootstrapProvider.models[id]?.name || id, hours }));
   }
   return out;
 }

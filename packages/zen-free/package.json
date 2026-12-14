@@ -1,6 +1,6 @@
 {
   "name": "@superhuangzy/zen-free-multi-auth",
-  "version": "0.22.2",
+  "version": "0.22.3",
   "description": "OpenCode Zen 免费模型插件（多账号池、Magpie 代理绑定、Clash 订阅轮转与原生多设备加密同步、探活重试与失败暂停、出口 IP 去重与 429 冷却、今日 Token 与用量面板、最近 24 小时订阅轮询日志、结构化体检）",
   "type": "module",
   "main": "./opencode.mjs",
@@ -51,8 +51,8 @@
     "icon": "https://opencode.ai/favicon-v3.ico",
     "maxConcurrency": 2,
     "page": {
-      "title": "Zen Usage Board",
-      "titles": { "zh": "Zen 用量面板", "zh-TW": "Zen 用量面板" },
+      "title": "Zen Usage Statistics",
+      "titles": { "zh": "Zen用量统计", "zh-TW": "Zen用量統計" },
       "file": "zen-page.html",
       "service": { "port": 34897, "option": "port" }
     },
