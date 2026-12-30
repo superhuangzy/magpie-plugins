@@ -1,6 +1,6 @@
 {
   "name": "@superhuangzy/zen-free-multi-auth",
-  "version": "0.24.1",
+  "version": "0.25.0",
   "description": "OpenCode Zen 免费模型插件（多账号池、Magpie 代理绑定、Clash 订阅轮转与原生多设备加密同步、探活重试与失败暂停、出口 IP 去重与 429 冷却、今日 Token 与用量面板、最近 24 小时订阅轮询日志、结构化体检）",
   "type": "module",
   "main": "./opencode.mjs",
@@ -33,7 +33,8 @@
     "tool-response.mjs",
     "README.md",
     "UPSTREAM.md",
-    "LICENSE"
+    "LICENSE",
+    "unc.mjs"
   ],
   "keywords": ["opencode", "opencode-plugin", "zen", "free", "magpie", "multi-account", "proxy", "clash"],
   "license": "MIT",
@@ -44,9 +45,9 @@
     "repository": "https://github.com/magpie-community/plugins",
     "directory": "packages/zen-free",
     "package": "@magpie-community/opencode-zen-free-auth",
-    "version": "0.1.35",
-    "commit": "b2116249fa2b843a919626d4f7477f96e194b24f",
-    "syncedAt": "2026-12-11"
+    "version": "0.1.41",
+    "commit": "0c614c111e6234270897576d11d8153af336e5cb",
+    "syncedAt": "2026-12-30"
   },
   "scripts": { "test": "bun test" },
   "magpie": {
