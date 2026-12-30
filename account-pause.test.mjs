@@ -337,3 +337,90 @@ test("startup sweep pauses already-dead standalone accounts when another account
     ["zen-free-multi#alive"],
   );
 });
+
+test("startup sweep removes duplicate exit-IP accounts and keeps the lowest-latency one", async (t) => {
+  const a1 = externalAuth("Slow-1", "http://127.0.0.1:9021");
+  const a2 = externalAuth("Fast-1", "http://127.0.0.1:9022");
+  const a3 = externalAuth("Other-1", "http://127.0.0.1:9023");
+  const dir = makeDir(t, {
+    settings: { proxies: [] },
+    accounts: {
+      "zen-free-multi#slow": a1,
+      "zen-free-multi#fast": a2,
+      "zen-free-multi#other": a3,
+    },
+    accountProxies: {
+      "slow-1": "http://127.0.0.1:9021",
+      "fast-1": "http://127.0.0.1:9022",
+      "other-1": "http://127.0.0.1:9023",
+    },
+  });
+  const probeNode = async (ref) => ({
+    ok: true,
+    latencyMs: String(ref).includes(":9021") ? 120 : String(ref).includes(":9022") ? 20 : 30,
+  });
+  const exitIpProbe = async (ref) => ({
+    ok: true,
+    ip: String(ref).includes(":9023") ? "198.51.100.2" : "198.51.100.1",
+  });
+  const swept = await sweepStandaloneAccounts({
+    magpieDir: dir,
+    probeNode,
+    exitIpProbe,
+    now: 5_000,
+  });
+  assert.equal(swept.deduped, 1);
+  assert.equal(swept.paused, 0);
+  assert.equal(swept.healthy, 2);
+  assert.deepEqual(
+    readZenFreeAccounts(dir).map((item) => item.slotKey).sort(),
+    ["zen-free-multi#fast", "zen-free-multi#other"],
+  );
+  assert.equal(hasPausedAccounts(dir), false, "deduped accounts are removed, not paused");
+  assert.deepEqual(readAccountProxies(dir).accountProxies, {
+    "fast-1": "http://127.0.0.1:9022",
+    "other-1": "http://127.0.0.1:9023",
+  });
+});
+
+test("a paused node that recovers onto an exit IP already in use stays paused", async (t) => {
+  const alive = externalAuth("Alive", "http://127.0.0.1:9031");
+  const dead = externalAuth("Dead", "http://127.0.0.1:9032");
+  const dir = makeDir(t, {
+    settings: { proxies: [] },
+    accounts: {
+      "zen-free-multi#alive": alive,
+      "zen-free-multi#dead": dead,
+    },
+    accountProxies: {
+      alive: "http://127.0.0.1:9031",
+      dead: "http://127.0.0.1:9032",
+    },
+  });
+  const probeNode = async (ref) =>
+    String(ref).includes(":9032")
+      ? { ok: false, latencyMs: 3, error: "timeout" }
+      : { ok: true, latencyMs: 5 };
+  const exitIpProbe = async () => ({ ok: true, ip: "198.51.100.77" });
+  const swept = await sweepStandaloneAccounts({
+    magpieDir: dir,
+    probeNode,
+    exitIpProbe,
+    now: 1_000,
+  });
+  assert.equal(swept.paused, 1);
+  assert.equal(swept.deduped, 0);
+
+  const retried = await retryPausedAccounts({
+    magpieDir: dir,
+    probeNode: async () => ({ ok: true, latencyMs: 4 }),
+    exitIpProbe,
+    now: 1_000 + 60_000,
+  });
+  assert.equal(retried.resumed, 0);
+  assert.equal(retried.retried, 1);
+  const state = readPausedAccounts(dir).accounts["zen-free-multi#dead"];
+  assert.match(state.lastError, /duplicate exit IP 198\.51\.100\.77/);
+  assert.equal(state.attempts, 2);
+  assert.equal(readZenFreeAccounts(dir).length, 1);
+});

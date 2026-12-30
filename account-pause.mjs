@@ -162,6 +162,10 @@ async function probeTarget(target, targetUrl, { timeoutMs, signal, probeNode, pr
 
 const requestFailures = new Map();
 const requestPauseInFlight = new Set();
+// Exit IP of each active standalone account, learned by the startup sweep:
+// a paused node that recovers onto an address already in use stays paused
+// instead of becoming a duplicate.
+const activeExitIps = new Map();
 
 function failureKey(auth) {
   return authAccountScope(auth) || authAccountName(auth).toLowerCase();
@@ -318,6 +322,7 @@ export async function sweepStandaloneAccounts({
   baseURL = DEFAULT_BASE,
   probeNode,
   probeDirect,
+  exitIpProbe,
   timeoutMs = DEFAULT_PROBE_TIMEOUT_MS,
   concurrency = 8,
   client,
@@ -327,7 +332,7 @@ export async function sweepStandaloneAccounts({
   now = Date.now(),
   signal,
 }) {
-  if (!magpieDir) return { ok: false, error: "未检测到 Magpie 配置目录。", probed: 0, healthy: 0, paused: 0 };
+  if (!magpieDir) return { ok: false, error: "未检测到 Magpie 配置目录。", probed: 0, healthy: 0, paused: 0, deduped: 0 };
   const accounts = readZenFreeAccounts(magpieDir, pluginProviderId).filter((item) => {
     if (item.slotKey === pluginProviderId) return false;
     const subId = item.auth?.metadata?.clashSubId;
@@ -347,7 +352,7 @@ export async function sweepStandaloneAccounts({
     candidates.push({ item, proxyRef, target });
   }
   if (candidates.length === 0) {
-    return { ok: true, probed: 0, healthy: 0, paused: 0, skipped };
+    return { ok: true, probed: 0, healthy: 0, paused: 0, deduped: 0, skipped };
   }
   const targetUrl = `${String(baseURL).replace(/\/+$/, "")}/models`;
   const results = new Map();
@@ -361,20 +366,33 @@ export async function sweepStandaloneAccounts({
         concurrency,
         signal,
         ...(typeof probeNode === "function" ? { probeNode } : {}),
+        ...(typeof exitIpProbe === "function" ? { exitIpProbe } : {}),
       });
       probed.forEach((res, index) => {
         const key = res?.key ?? proxyNodes[index]?.key;
-        if (key) results.set(key, { ok: Boolean(res?.healthy), error: res?.lastError || "" });
+        if (key) {
+          results.set(key, {
+            ok: Boolean(res?.healthy),
+            error: res?.lastError || "",
+            latencyMs: Number(res?.latencyMs) || 0,
+            exitIp: typeof res?.exitIp === "string" ? res.exitIp.trim() : "",
+          });
+        }
       });
     } catch {}
   }
   for (const item of candidates.filter((candidate) => candidate.target.kind === "direct")) {
     const res = await probeTarget(item.target, targetUrl, { timeoutMs, signal, probeDirect });
-    results.set(item.item.slotKey, { ok: res.ok, error: res.error || "" });
+    results.set(item.item.slotKey, {
+      ok: res.ok,
+      error: res.error || "",
+      latencyMs: Number(res.latencyMs) || 0,
+      exitIp: "",
+    });
   }
   const evaluated = candidates.filter((item) => results.has(item.item.slotKey));
   if (evaluated.length === 0) {
-    return { ok: true, probed: 0, healthy: 0, paused: 0, skipped };
+    return { ok: true, probed: 0, healthy: 0, paused: 0, deduped: 0, skipped };
   }
   const healthy = evaluated.filter((item) => results.get(item.item.slotKey).ok);
   if (healthy.length === 0) {
@@ -383,9 +401,42 @@ export async function sweepStandaloneAccounts({
       probed: evaluated.length,
       healthy: 0,
       paused: 0,
+      deduped: 0,
       skipped,
       control: "failed",
     };
+  }
+
+  // One egress IP, one free allowance: among healthy accounts sharing an
+  // exit IP keep the lowest-latency one and remove the duplicates outright
+  // (pausing them would only let the retry timer restore them).
+  const bestByIp = new Map();
+  for (const candidate of healthy) {
+    const res = results.get(candidate.item.slotKey);
+    if (!res.exitIp) continue;
+    const previous = bestByIp.get(res.exitIp);
+    if (!previous || res.latencyMs < previous.latencyMs) {
+      bestByIp.set(res.exitIp, { candidate, latencyMs: res.latencyMs });
+    }
+  }
+  const duplicates = [];
+  for (const candidate of healthy) {
+    const res = results.get(candidate.item.slotKey);
+    if (!res.exitIp) continue;
+    const best = bestByIp.get(res.exitIp);
+    if (best && best.candidate !== candidate) duplicates.push(candidate);
+  }
+  const duplicateSet = new Set(duplicates);
+  activeExitIps.clear();
+  for (const candidate of healthy) {
+    if (duplicateSet.has(candidate)) continue;
+    const res = results.get(candidate.item.slotKey);
+    if (res.exitIp) {
+      activeExitIps.set(candidate.item.slotKey, {
+        ip: res.exitIp,
+        accountName: candidate.item.accountName,
+      });
+    }
   }
 
   const dead = [];
@@ -409,16 +460,26 @@ export async function sweepStandaloneAccounts({
       },
     });
   }
-  if (dead.length === 0) {
-    return { ok: true, probed: evaluated.length, healthy: healthy.length, paused: 0, skipped };
+  const removals = [...dead, ...duplicates];
+  if (removals.length === 0) {
+    return {
+      ok: true,
+      probed: evaluated.length,
+      healthy: healthy.length,
+      paused: 0,
+      deduped: 0,
+      skipped,
+    };
   }
-  await updatePausedFile(magpieDir, (file) => {
-    const accountsNext = { ...file.accounts };
-    for (const item of dead) accountsNext[item.entry.slotKey] = item.entry;
-    return { changed: true, accounts: accountsNext, value: null };
-  });
+  if (dead.length > 0) {
+    await updatePausedFile(magpieDir, (file) => {
+      const accountsNext = { ...file.accounts };
+      for (const item of dead) accountsNext[item.entry.slotKey] = item.entry;
+      return { changed: true, accounts: accountsNext, value: null };
+    });
+  }
   try {
-    const names = dead.map((item) => item.entry.accountName).filter(Boolean);
+    const names = removals.map((item) => item.item.accountName).filter(Boolean);
     if (names.length > 0) unbindAccountProxies(magpieDir, names, pluginProviderId);
     await removeAccountsFromMagpie({
       magpieDir,
@@ -426,28 +487,32 @@ export async function sweepStandaloneAccounts({
       isMagpieHost,
       pluginProviderId,
       currentSlot,
-      slotKeys: dead.map((item) => item.entry.slotKey),
+      slotKeys: removals.map((item) => item.item.slotKey),
     });
   } catch (error) {
-    await updatePausedFile(magpieDir, (file) => {
-      const accountsNext = { ...file.accounts };
-      for (const item of dead) delete accountsNext[item.entry.slotKey];
-      return { changed: true, accounts: accountsNext, value: null };
-    }).catch(() => {});
+    if (dead.length > 0) {
+      await updatePausedFile(magpieDir, (file) => {
+        const accountsNext = { ...file.accounts };
+        for (const item of dead) delete accountsNext[item.entry.slotKey];
+        return { changed: true, accounts: accountsNext, value: null };
+      }).catch(() => {});
+    }
     return {
       ok: false,
       error: error?.message || "remove accounts failed",
       probed: evaluated.length,
       healthy: healthy.length,
       paused: 0,
+      deduped: 0,
       skipped,
     };
   }
   return {
     ok: true,
     probed: evaluated.length,
-    healthy: healthy.length,
+    healthy: healthy.length - duplicates.length,
     paused: dead.length,
+    deduped: duplicates.length,
     skipped,
   };
 }
@@ -464,6 +529,7 @@ export async function retryPausedAccounts({
   pluginProviderId = "zen-free-multi",
   probeNode,
   probeDirect,
+  exitIpProbe,
   timeoutMs = DEFAULT_PROBE_TIMEOUT_MS,
   dueOnly = true,
   now = Date.now(),
@@ -489,6 +555,32 @@ export async function retryPausedAccounts({
       probeDirect,
     });
     if (probed.ok) {
+      let exitIp = "";
+      if (typeof exitIpProbe === "function" && target?.kind === "proxy" && !signal?.aborted) {
+        try {
+          const ipRes = await exitIpProbe(target.url, { timeoutMs, signal });
+          if (ipRes?.ok && typeof ipRes.ip === "string") exitIp = ipRes.ip.trim();
+        } catch {}
+      }
+      const conflict = exitIp
+        ? [...activeExitIps.entries()].find(
+            ([key, value]) => key !== slotKey && value?.ip === exitIp,
+          )
+        : undefined;
+      if (conflict) {
+        const attempts = (Number(entry.attempts) || 1) + 1;
+        outcomes.push({
+          slotKey,
+          status: "retried",
+          attempts,
+          nextRetryAt: now + pauseBackoffMs(attempts),
+          lastError: `duplicate exit IP ${exitIp} (kept ${conflict[1]?.accountName || conflict[0]})`,
+          lastProbeAt: now,
+          updatedAt: now,
+        });
+        retried++;
+        continue;
+      }
       try {
         bindAccountProxies(
           magpieDir,
@@ -503,6 +595,9 @@ export async function retryPausedAccounts({
           currentSlot,
           entries: [{ slotKey, auth: entry.auth }],
         });
+        if (exitIp) {
+          activeExitIps.set(slotKey, { ip: exitIp, accountName: entry.accountName });
+        }
         outcomes.push({ slotKey, status: "resumed" });
         resumed++;
         continue;

@@ -1178,6 +1178,7 @@ async function server(_input, options = {}) {
       pluginProviderId: PROVIDER,
       probeTimeoutMs,
       ...(clashProbeNode ? { probeNode: clashProbeNode } : {}),
+      ...(clashExitIpProbe ? { exitIpProbe: clashExitIpProbe } : {}),
     })
       .catch(() => ({ resumed: 0, retried: 0 }))
       .finally(() => {
@@ -1240,7 +1241,7 @@ async function server(_input, options = {}) {
       if (hasPausedAccounts(magpieDir)) void triggerPausedRetry();
     }, pauseRetryIntervalMs);
     pauseTimer.unref?.();
-    if (options.sweepStandaloneOnStart === true) {
+    if (options.sweepStandaloneOnStart === true || (options.sweepStandaloneOnStart !== false && Boolean(process.env.MAGPIE_EXE))) {
       void sweepStandaloneAccounts({
         magpieDir,
         baseURL,
@@ -1251,6 +1252,7 @@ async function server(_input, options = {}) {
         probeTimeoutMs,
         probeConcurrency,
         ...(clashProbeNode ? { probeNode: clashProbeNode } : {}),
+        ...(clashExitIpProbe ? { exitIpProbe: clashExitIpProbe } : {}),
       }).catch(() => {});
     }
   }
