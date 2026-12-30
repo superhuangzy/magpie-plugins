@@ -274,6 +274,38 @@ export function normalizeCustomProxyUrl(raw) {
   return withProxyScheme(String(raw ?? "").trim());
 }
 
+// Resolve a providers.json proxy binding ("@px0004", "direct" or a full URL)
+// to a URL the probe client can dial, reading saved proxy credentials from
+// settings.json. Proxy groups and SSH proxies cannot be probed directly and
+// return "" so callers leave them untouched.
+export function resolveMagpieProxyUrl(magpieDir, proxyRef) {
+  const raw = String(proxyRef ?? "").trim();
+  if (!raw) return "";
+  if (raw === DIRECT_PROXY) return DIRECT_PROXY;
+  if (!raw.startsWith(PROXY_REF_PREFIX)) return raw;
+  if (!magpieDir) return "";
+  const { data } = readJsonFileForRead(join(magpieDir, "settings.json"));
+  const list = Array.isArray(data?.proxies) ? data.proxies : [];
+  const id = raw.slice(PROXY_REF_PREFIX.length);
+  const item = list.find((entry) => isObjectRecord(entry) && String(entry.id ?? "").trim() === id);
+  if (!item) return "";
+  if (Array.isArray(item.members) && item.members.length > 0) return "";
+  const rawUrl = typeof item.url === "string" ? item.url.trim() : "";
+  if (!rawUrl || /^ssh:\/\//i.test(rawUrl)) return "";
+  try {
+    const parsed = new URL(withProxyScheme(rawUrl));
+    const user = typeof item.user === "string" ? item.user : "";
+    const pass = typeof item.pass === "string" ? item.pass : "";
+    if (user && !parsed.username) parsed.username = user;
+    if (pass && !parsed.password) parsed.password = pass;
+    return parsed.pathname === "/" && !parsed.search && !parsed.hash
+      ? parsed.href.replace(/\/$/, "")
+      : parsed.href;
+  } catch {
+    return "";
+  }
+}
+
 export function readMagpieProxies(magpieDir) {
   if (!magpieDir) return { proxies: [], proxyNames: {}, globalProxy: "" };
   const { data } = readJsonFileForRead(join(magpieDir, "settings.json"));
@@ -739,6 +771,96 @@ export async function removeAccountsFromMagpie({
   return uniqueKeys.length;
 }
 
+// Probe newly imported accounts before they are created: dead proxies are
+// skipped instead of becoming accounts Magpie keeps retrying, and nodes that
+// share one egress IP keep only the lowest-latency account (Zen meters the
+// free allowance by egress address, not by account).
+async function probePlannedEntries(
+  entries,
+  { magpieDir, probeNodes, probeTargetUrl, probeTimeoutMs, probeConcurrency, labelOf },
+) {
+  const nodeByEntry = new Map();
+  const nodes = [];
+  for (const entry of entries) {
+    const binding =
+      entry.bindingProxyRef ||
+      resolveMagpieProxyUrl(magpieDir, entry.proxyRef || "");
+    if (!binding || binding === DIRECT_PROXY) continue;
+    const node = {
+      name: String(entry.accountName || entry.defaultName || "proxy"),
+      bindingProxyRef: binding,
+    };
+    nodes.push(node);
+    nodeByEntry.set(entry, node);
+  }
+  if (nodes.length === 0) return { kept: entries, skipped: [] };
+  let results;
+  try {
+    results = await probeNodes(nodes, probeTargetUrl, {
+      timeoutMs: probeTimeoutMs,
+      concurrency: probeConcurrency,
+    });
+  } catch {
+    // A probe harness failure must not drop every entry.
+    return { kept: entries, skipped: [] };
+  }
+  const probedByNode = new Map();
+  nodes.forEach((node, index) => {
+    const res = Array.isArray(results) ? results[index] : undefined;
+    if (res) probedByNode.set(node, res);
+  });
+
+  const skipped = [];
+  const healthy = [];
+  const unprobed = [];
+  for (const entry of entries) {
+    const node = nodeByEntry.get(entry);
+    if (!node) {
+      unprobed.push(entry);
+      continue;
+    }
+    const res = probedByNode.get(node);
+    if (!res) {
+      unprobed.push(entry);
+      continue;
+    }
+    if (!res.healthy) {
+      skipped.push({ entry, error: `探活失败：${res.lastError || "无法连接"}` });
+      continue;
+    }
+    healthy.push({
+      entry,
+      latencyMs: Number(res.latencyMs) || 0,
+      exitIp: typeof res.exitIp === "string" ? res.exitIp.trim() : "",
+    });
+  }
+
+  const bestByIp = new Map();
+  for (const item of healthy) {
+    if (!item.exitIp) continue;
+    const previous = bestByIp.get(item.exitIp);
+    if (!previous || item.latencyMs < previous.latencyMs) bestByIp.set(item.exitIp, item);
+  }
+  const keptHealthy = new Set();
+  for (const item of healthy) {
+    if (!item.exitIp) {
+      keptHealthy.add(item.entry);
+      continue;
+    }
+    const best = bestByIp.get(item.exitIp);
+    if (best === item) {
+      keptHealthy.add(item.entry);
+      continue;
+    }
+    skipped.push({
+      entry: item.entry,
+      error: `出口 IP ${item.exitIp} 与「${labelOf(best.entry)}」相同，已跳过`,
+    });
+  }
+  const kept = entries.filter((entry) => unprobed.includes(entry) || keptHealthy.has(entry));
+  return { kept, skipped };
+}
+
 export async function syncProxyAccounts({
   magpieDir,
   client,
@@ -748,6 +870,11 @@ export async function syncProxyAccounts({
   proxyRefs = [],
   returnPrimary = false,
   pluginProviderId = "zen-free-multi",
+  probeBeforeImport = false,
+  probeNodes,
+  probeTargetUrl = "",
+  probeTimeoutMs = 5_000,
+  probeConcurrency = 8,
 }) {
   if (!magpieDir) {
     return {
@@ -842,11 +969,41 @@ export async function syncProxyAccounts({
     });
   }
 
+  let finalPlan = plan;
+  let skipped = [];
+  if (probeBeforeImport && typeof probeNodes === "function" && probeTargetUrl) {
+    const added = plan.filter((item) => item.status === "added");
+    const probed = await probePlannedEntries(added, {
+      magpieDir,
+      probeNodes,
+      probeTargetUrl,
+      probeTimeoutMs,
+      probeConcurrency,
+      labelOf: (entry) => entry.accountName,
+    });
+    const keptAdded = new Set(probed.kept);
+    finalPlan = plan.filter((item) => item.status !== "added" || keptAdded.has(item));
+    skipped = probed.skipped.map(({ entry, error }) => ({
+      accountName: entry.accountName,
+      proxyRef: entry.proxyRef,
+      error,
+    }));
+  }
+  if (finalPlan.length === 0) {
+    return {
+      ok: false,
+      error: skipped.length > 0
+        ? `所有新代理均未通过探活：${skipped[0].error}`
+        : "没有可同步的代理账号。",
+      skipped,
+    };
+  }
+
   // Write providers.json first so every account's proxy binding is ready before
   // Magpie receives auth events and queries models/usage for the new accounts.
   bindAccountProxies(
     magpieDir,
-    plan.map((item) => ({ accountName: item.accountName, proxyRef: item.proxyRef })),
+    finalPlan.map((item) => ({ accountName: item.accountName, proxyRef: item.proxyRef })),
     pluginProviderId,
   );
 
@@ -856,12 +1013,12 @@ export async function syncProxyAccounts({
     // currentSlot; if all existed already, prefer one stored at the bare
     // provider slot (or the first item) so host.js's settle() merges cleanly.
     primary =
-      plan.find((item) => item.status === "added") ??
-      plan.find((item) => item.slotKey === pluginProviderId) ??
-      plan[0];
+      finalPlan.find((item) => item.status === "added") ??
+      finalPlan.find((item) => item.slotKey === pluginProviderId) ??
+      finalPlan[0];
   }
 
-  const toPersist = plan.filter((item) => {
+  const toPersist = finalPlan.filter((item) => {
     if (primary && item === primary) return false;
     if (item.status === "added") return true;
     const prev = existingBySlot.get(item.slotKey)?.auth;
@@ -877,15 +1034,16 @@ export async function syncProxyAccounts({
     entries: toPersist,
   });
 
-  const added = plan.filter((item) => item.status === "added").length;
-  const updated = plan.length - added;
+  const added = finalPlan.filter((item) => item.status === "added").length;
+  const updated = finalPlan.length - added;
   return {
     ok: true,
     primary,
     added,
     updated,
-    total: plan.length,
-    accounts: plan.map((item) => ({
+    total: finalPlan.length,
+    skipped,
+    accounts: finalPlan.map((item) => ({
       accountName: item.accountName,
       proxyRef: item.proxyRef,
       proxyName: item.proxyName,
@@ -1258,8 +1416,15 @@ export async function importExternalProxies({
   currentSlot = "",
   persistMode = "method",
   pluginProviderId = "zen-free-multi",
+  probeBeforeImport = false,
+  probeNodes,
+  probeTargetUrl = "",
+  probeTimeoutMs = 5_000,
+  probeConcurrency = 8,
 }) {
-  const { entries, errors } = parseImportedProxies(texts);
+  const parsed = parseImportedProxies(texts);
+  const errors = parsed.errors;
+  let entries = parsed.entries;
   if (entries.length === 0) {
     const firstErr = errors[0]?.error;
     if (persistMode === "auth-import") {
@@ -1273,6 +1438,31 @@ export async function importExternalProxies({
         ? `未能解析有效代理：${firstErr}`
         : "未解析到有效的代理地址。支持每行一条（如 http://host:port、socks5://user:pass@host:port、名称=代理地址、host:port:user:pass）或 JSON 数组。",
     };
+  }
+
+  if (probeBeforeImport && typeof probeNodes === "function" && probeTargetUrl) {
+    const probed = await probePlannedEntries(entries, {
+      magpieDir,
+      probeNodes,
+      probeTargetUrl,
+      probeTimeoutMs,
+      probeConcurrency,
+      labelOf: (entry) => entry.explicitName || entry.defaultName,
+    });
+    entries = probed.kept;
+    for (const { entry, error } of probed.skipped) {
+      errors.push({ label: entry.explicitName || entry.defaultName, error });
+    }
+    if (entries.length === 0) {
+      const firstErr = errors[0]?.error;
+      if (persistMode === "auth-import") {
+        return errors.map((item) => ({ type: "failed", accountId: item.label, error: item.error }));
+      }
+      return {
+        ok: false,
+        error: firstErr ? `没有代理通过探活：${firstErr}` : "没有代理通过探活。",
+      };
+    }
   }
 
   const existing = readZenFreeAccounts(magpieDir, pluginProviderId);

@@ -8,7 +8,7 @@
 
 | 插件目录 | Provider ID | 二开增强内容 | 上游仓库 | Magpie 安装命令 |
 | --- | --- | --- | --- | --- |
-| [`zen-free`](packages/zen-free) | `zen-free-multi` | 多账号池、单选绑定 Magpie IP 代理、按 Magpie 代理列表一键批量生成账号、从外部文件/文本直接导入代理（不写入全局代理）、从 Clash 订阅链接导入 HTTP/SOCKS5 节点（含过期与流量展示、测活建号、固定槽位定期轮转、按订阅分组命名与扩缩容/一键删除管理）、多账号共享模型发现防超时、多账号会话隔离、出口 IP 去重（按出口而非按节点建槽位）、429 冷却记忆与卡片展示（仅记录，不参与调度）、卡片今日 Token（每账号一行 `Token`，单位 M）+ 专属页面渠道摘要/分页检索账号明细/按小时 Token 图与同步/体检（读取 Magpie usage.jsonl 只读）、探活重试与失败暂停（探活失败或请求连续失败经确认后立即退出请求/轮转）、离线体检报告（卡片 + CLI） | [`magpie-community/plugins/packages/zen-free`](https://github.com/magpie-community/plugins/tree/main/packages/zen-free)（`0.1.35` @ `b2116249fa`）· [上游追踪](packages/zen-free/UPSTREAM.md) | `magpie plugin add github:superhuangzy/magpie-plugins#pkg-zen-free` |
+| [`zen-free`](packages/zen-free) | `zen-free-multi` | 多账号池、单选绑定 Magpie IP 代理、按 Magpie 代理列表一键批量生成账号、从外部文件/文本直接导入代理（不写入全局代理）、从 Clash 订阅链接导入 HTTP/SOCKS5 节点（含过期与流量展示、测活建号、固定槽位定期轮转、按订阅分组命名与扩缩容/一键删除管理）、多账号共享模型发现防超时、多账号会话隔离、出口 IP 去重（按出口而非按节点建槽位）、429 冷却记忆与卡片展示（仅记录，不参与调度）、卡片今日 Token（每账号一行 `Token`，单位 M）+ 专属页面渠道摘要/分页检索账号明细/按小时 Token 图与同步/体检（读取 Magpie usage.jsonl 只读）、探活重试与失败暂停（Clash 槽位与外部导入/批量独立账号统一生效，独立账号暂停状态持久化并按 1m→60m 退避探活恢复）、单次请求连接超时（默认 10s，仅等待响应头）、外部导入/批量建号前测活与出口 IP 去重、离线体检报告（卡片 + CLI） | [`magpie-community/plugins/packages/zen-free`](https://github.com/magpie-community/plugins/tree/main/packages/zen-free)（`0.1.35` @ `b2116249fa`）· [上游追踪](packages/zen-free/UPSTREAM.md) | `magpie plugin add github:superhuangzy/magpie-plugins#pkg-zen-free` |
 
 ## 安装方式（`pkg-<名称>` 分支直装）
 

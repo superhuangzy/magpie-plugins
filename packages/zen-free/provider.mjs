@@ -43,6 +43,7 @@ import {
   importOrUpdateClashSubscription,
   maintainDueClashSubscriptions,
   noteClashRequestFailure,
+  probeProxyNodes,
   readClashSubscriptions,
   reconcileClashSubscriptionSync,
   refreshClashSubscriptions,
@@ -50,6 +51,13 @@ import {
   summarizeClashSubscription,
   updateClashSubscriptionSettings,
 } from "./clash-subscriptions.mjs";
+import {
+  clearAccountRequestFailure,
+  hasPausedAccounts,
+  noteAccountRequestFailure,
+  retryPausedAccounts,
+  sweepStandaloneAccounts,
+} from "./account-pause.mjs";
 import { readAccountTokenUsage, refreshTokenPanelData, tokenUsageWindows } from "./usage-stats.mjs";
 import { startZenPageService } from "./page-service.mjs";
 import { pruneSubscriptionLogs } from "./subscription-logs.mjs";
@@ -1120,16 +1128,63 @@ async function server(_input, options = {}) {
     Number.isFinite(options.clashMaintenanceMinGapMs) && options.clashMaintenanceMinGapMs >= 1_000
       ? options.clashMaintenanceMinGapMs
       : 60_000;
+  const connectTimeoutMs =
+    Number.isFinite(options.connectTimeoutMs) && options.connectTimeoutMs >= 0
+      ? options.connectTimeoutMs
+      : 10_000;
+  const pauseRetryIntervalMs =
+    Number.isFinite(options.pauseRetryIntervalMs) && options.pauseRetryIntervalMs >= 1_000
+      ? options.pauseRetryIntervalMs
+      : 60_000;
+  const probeImports = options.probeImports !== false;
+  const probeTargetUrl = `${baseURL}/models`;
+  const importProbeOptions = probeImports
+    ? {
+        probeBeforeImport: true,
+        probeNodes: (nodes, url, opts) =>
+          probeProxyNodes(nodes, url, {
+            ...opts,
+            ...(clashProbeNode ? { probeNode: clashProbeNode } : {}),
+            ...(clashExitIpProbe ? { exitIpProbe: clashExitIpProbe } : {}),
+          }),
+        probeTargetUrl,
+        probeTimeoutMs,
+        probeConcurrency,
+      }
+    : {};
   let lastClashMaintenanceAt = 0;
+  const currentAccountSlot = () =>
+    typeof _input?.magpie?.account === "function" ? _input.magpie.account(PROVIDER) : "";
 
   let clashMaintenancePromise = null;
+  let pausedRetryPromise = null;
   const clashSyncContext = {
     magpieDir,
     client: _input?.client,
     isMagpieHost,
-    currentSlot: typeof _input?.magpie?.account === "function" ? _input.magpie.account(PROVIDER) : "",
+    currentSlot: currentAccountSlot(),
     pluginProviderId: PROVIDER,
   };
+  function triggerPausedRetry() {
+    if (!magpieDir) return Promise.resolve({ resumed: 0, retried: 0 });
+    if (pausedRetryPromise) return pausedRetryPromise;
+    if (!hasPausedAccounts(magpieDir)) return Promise.resolve({ resumed: 0, retried: 0 });
+    pausedRetryPromise = retryPausedAccounts({
+      magpieDir,
+      baseURL,
+      client: _input?.client,
+      isMagpieHost,
+      currentSlot: currentAccountSlot(),
+      pluginProviderId: PROVIDER,
+      probeTimeoutMs,
+      ...(clashProbeNode ? { probeNode: clashProbeNode } : {}),
+    })
+      .catch(() => ({ resumed: 0, retried: 0 }))
+      .finally(() => {
+        pausedRetryPromise = null;
+      });
+    return pausedRetryPromise;
+  }
   function triggerClashMaintenance(force = false) {
     if (!magpieDir || clashMaintenancePromise) return clashMaintenancePromise;
     const now = Date.now();
@@ -1137,17 +1192,28 @@ async function server(_input, options = {}) {
       return Promise.resolve({ skipped: true });
     }
     lastClashMaintenanceAt = now;
-    clashMaintenancePromise = reconcileClashSubscriptionSync(clashSyncContext).then(() => maintainDueClashSubscriptions({
-      magpieDir,
-      baseURL,
-      client: _input?.client,
-      isMagpieHost,
-      pluginProviderId: PROVIDER,
-      probeTimeoutMs,
-      probeConcurrency,
-      ...(clashProbeNode ? { probeNode: clashProbeNode } : {}),
-      ...(clashExitIpProbe ? { exitIpProbe: clashExitIpProbe } : {}),
-    }))
+    clashMaintenancePromise = reconcileClashSubscriptionSync(clashSyncContext)
+      .then(() =>
+        maintainDueClashSubscriptions({
+          magpieDir,
+          baseURL,
+          client: _input?.client,
+          isMagpieHost,
+          pluginProviderId: PROVIDER,
+          probeTimeoutMs,
+          probeConcurrency,
+          ...(clashProbeNode ? { probeNode: clashProbeNode } : {}),
+          ...(clashExitIpProbe ? { exitIpProbe: clashExitIpProbe } : {}),
+        }),
+      )
+      .then(async (result) => {
+        const paused = await triggerPausedRetry();
+        return {
+          ...(result || {}),
+          resumed: (Number(result?.resumed) || 0) + (Number(paused?.resumed) || 0),
+          retried: (Number(result?.retried) || 0) + (Number(paused?.retried) || 0),
+        };
+      })
       .catch(() => ({ refreshed: 0, rotated: 0 }))
       .finally(() => {
         clashMaintenancePromise = null;
@@ -1157,14 +1223,36 @@ async function server(_input, options = {}) {
 
   if (magpieDir && options.disableClashScheduler !== true) {
     await reconcileClashSubscriptionSync(clashSyncContext).catch(() => {});
-    if (readClashSubscriptions(magpieDir).some((sub) => sub.syncNeedsRefresh)) void triggerClashMaintenance(true);
+    if (
+      readClashSubscriptions(magpieDir).some((sub) => sub.syncNeedsRefresh) ||
+      hasPausedAccounts(magpieDir)
+    ) {
+      void triggerClashMaintenance(true);
+    }
     const clashTimer = setInterval(() => {
       void pruneSubscriptionLogs(magpieDir).catch(() => {});
-      if (readClashSubscriptions(magpieDir).length > 0) {
+      if (readClashSubscriptions(magpieDir).length > 0 || hasPausedAccounts(magpieDir)) {
         void triggerClashMaintenance();
       }
     }, clashCheckIntervalMs);
     clashTimer.unref?.();
+    const pauseTimer = setInterval(() => {
+      if (hasPausedAccounts(magpieDir)) void triggerPausedRetry();
+    }, pauseRetryIntervalMs);
+    pauseTimer.unref?.();
+    if (options.sweepStandaloneOnStart === true) {
+      void sweepStandaloneAccounts({
+        magpieDir,
+        baseURL,
+        client: _input?.client,
+        isMagpieHost,
+        currentSlot: currentAccountSlot(),
+        pluginProviderId: PROVIDER,
+        probeTimeoutMs,
+        probeConcurrency,
+        ...(clashProbeNode ? { probeNode: clashProbeNode } : {}),
+      }).catch(() => {});
+    }
   }
 
   const listingTimeoutMs =
@@ -1577,6 +1665,7 @@ async function server(_input, options = {}) {
           texts,
           persistMode: "auth-import",
           pluginProviderId: PROVIDER,
+          ...importProbeOptions,
         });
       },
       methods: [
@@ -1719,6 +1808,7 @@ async function server(_input, options = {}) {
               scope: inputs?.scope || "all",
               returnPrimary: true,
               pluginProviderId: PROVIDER,
+              ...importProbeOptions,
             });
             if (!synced.ok) return { type: "failed", error: synced.error };
             return { type: "success", key: "public", metadata: synced.primary.auth.metadata };
@@ -1764,6 +1854,7 @@ async function server(_input, options = {}) {
               currentSlot,
               persistMode: "method",
               pluginProviderId: PROVIDER,
+              ...importProbeOptions,
             });
             if (!imported.ok) return { type: "failed", error: imported.error };
             return { type: "success", key: imported.primary.auth.key, metadata: imported.primary.auth.metadata };
@@ -2225,40 +2316,86 @@ async function server(_input, options = {}) {
                 ? currentAuth.metadata.clashSubId.trim()
                 : "";
             const clashSlotIndex = Number(currentAuth?.metadata?.clashSlotIndex) || 0;
+            // A dead proxy otherwise holds the request for Magpie's full dial
+            // timeout (~31s). Bound only the wait for response headers; once
+            // they arrive the timer is cleared so streaming bodies are untouched.
+            const connectController = new AbortController();
+            let connectTimedOut = false;
+            let connectTimer = null;
+            let abortLinked = false;
+            const linkRequestAbort = () => connectController.abort();
+            let upstreamSignal = request.signal;
+            if (connectTimeoutMs > 0) {
+              connectTimer = setTimeout(() => {
+                connectTimedOut = true;
+                connectController.abort();
+              }, connectTimeoutMs);
+              connectTimer.unref?.();
+              if (typeof AbortSignal.any === "function") {
+                upstreamSignal = AbortSignal.any([request.signal, connectController.signal]);
+              } else {
+                upstreamSignal = connectController.signal;
+                request.signal.addEventListener("abort", linkRequestAbort, { once: true });
+                abortLinked = true;
+              }
+            }
             let response;
             try {
               response = await fetch(`${upstream}${PATHS[protocol]}`, {
                 method: "POST",
                 headers,
                 body: JSON.stringify(body),
-                signal: request.signal,
+                signal: upstreamSignal,
                 redirect: "error",
               });
             } catch (error) {
+              const timedOut = connectTimedOut && !request.signal.aborted;
+              const reason = timedOut
+                ? `connect timeout after ${connectTimeoutMs}ms`
+                : String(error?.cause?.code || error?.message || "request failed");
               // A node can die between probes. Two quick network failures plus
-              // one confirmation probe pause that slot immediately, so Magpie
-              // stops picking it instead of failing until the next refresh.
-              if (clashSubId && !request.signal.aborted) {
-                void noteClashRequestFailure({
-                  magpieDir,
-                  subId: clashSubId,
-                  slotIndex: clashSlotIndex,
-                  reason: String(error?.cause?.code || error?.message || "request failed"),
-                  baseURL,
-                  probeNode: clashProbeNode,
-                  timeoutMs: probeTimeoutMs,
-                  client: _input?.client,
-                  isMagpieHost,
-                  currentSlot:
-                    typeof _input?.magpie?.account === "function"
-                      ? _input.magpie.account(PROVIDER)
-                      : "",
-                  pluginProviderId: PROVIDER,
-                }).catch(() => {});
+              // one confirmation probe pause it immediately, so Magpie stops
+              // picking it instead of failing until the next refresh.
+              if (!request.signal.aborted) {
+                if (clashSubId) {
+                  void noteClashRequestFailure({
+                    magpieDir,
+                    subId: clashSubId,
+                    slotIndex: clashSlotIndex,
+                    reason,
+                    baseURL,
+                    probeNode: clashProbeNode,
+                    timeoutMs: probeTimeoutMs,
+                    client: _input?.client,
+                    isMagpieHost,
+                    currentSlot: currentAccountSlot(),
+                    pluginProviderId: PROVIDER,
+                  }).catch(() => {});
+                } else if (magpieDir) {
+                  void noteAccountRequestFailure({
+                    magpieDir,
+                    auth: currentAuth,
+                    reason,
+                    baseURL,
+                    probeNode: clashProbeNode,
+                    timeoutMs: probeTimeoutMs,
+                    client: _input?.client,
+                    isMagpieHost,
+                    currentSlot: currentAccountSlot(),
+                    pluginProviderId: PROVIDER,
+                  }).catch(() => {});
+                }
+              }
+              if (timedOut) {
+                throw new Error(`Upstream connection timed out after ${connectTimeoutMs}ms`);
               }
               throw error;
+            } finally {
+              if (connectTimer) clearTimeout(connectTimer);
+              if (abortLinked) request.signal.removeEventListener("abort", linkRequestAbort);
             }
             if (clashSubId) clearClashRequestFailure(clashSubId, clashSlotIndex);
+            else if (magpieDir) clearAccountRequestFailure(authAccountScope(currentAuth));
             // Zen meters the egress address, not the account: a 429 is kept
             // per slot and the card says when the address's day rolls over.
             const healthScope = authAccountScope(currentAuth);
@@ -2431,20 +2568,22 @@ async function server(_input, options = {}) {
             scope: "all",
             returnPrimary: false,
             pluginProviderId: PROVIDER,
+            ...importProbeOptions,
           });
           if (!synced.ok) throw new Error(synced.error);
+          const skippedCount = Array.isArray(synced.skipped) ? synced.skipped.length : 0;
           const en =
             synced.added > 0
-              ? `Added ${synced.added} proxy account(s); ${synced.total} total bound.`
-              : `All ${synced.total} Magpie proxy account(s) are already synced.`;
+              ? `Added ${synced.added} proxy account(s); ${synced.total} total bound.${skippedCount ? ` Skipped ${skippedCount} dead proxy(ies).` : ""}`
+              : `All ${synced.total} Magpie proxy account(s) are already synced.${skippedCount ? ` Skipped ${skippedCount} dead proxy(ies).` : ""}`;
           const zh =
             synced.added > 0
-              ? `已新增 ${synced.added} 个代理账号，共 ${synced.total} 个代理已绑定。`
-              : `全部 ${synced.total} 个 Magpie 代理账号均已同步绑定。`;
+              ? `已新增 ${synced.added} 个代理账号，共 ${synced.total} 个代理已绑定。${skippedCount ? `已跳过 ${skippedCount} 个探活失败的代理。` : ""}`
+              : `全部 ${synced.total} 个 Magpie 代理账号均已同步绑定。${skippedCount ? `已跳过 ${skippedCount} 个探活失败的代理。` : ""}`;
           const zhTW =
             synced.added > 0
-              ? `已新增 ${synced.added} 個代理帳號，共 ${synced.total} 個代理已綁定。`
-              : `全部 ${synced.total} 個 Magpie 代理帳號均已同步綁定。`;
+              ? `已新增 ${synced.added} 個代理帳號，共 ${synced.total} 個代理已綁定。${skippedCount ? `已跳過 ${skippedCount} 個探活失敗的代理。` : ""}`
+              : `全部 ${synced.total} 個 Magpie 代理帳號均已同步綁定。${skippedCount ? `已跳過 ${skippedCount} 個探活失敗的代理。` : ""}`;
           return { message: en, messages: { zh, "zh-TW": zhTW } };
         }
         if (id === "rotate-clash") {
