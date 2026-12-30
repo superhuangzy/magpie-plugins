@@ -12,6 +12,7 @@ import {
   summarizeClashSubscription,
 } from "./clash-subscriptions.mjs";
 import { cooldownText, cooldownTextZh, readHealth, summarizeHealth } from "./proxy-health.mjs";
+import { summarizePausedAccounts } from "./account-pause.mjs";
 
 function formatWhen(ts) {
   const value = Number(ts) || 0;
@@ -49,6 +50,7 @@ function sharedAddresses(nodes) {
 export function buildDoctorReport(magpieDir, { now = Date.now() } = {}) {
   const subs = readClashSubscriptions(magpieDir);
   const health = summarizeHealth(magpieDir, now);
+  const pausedAccounts = summarizePausedAccounts(magpieDir, now);
   const subscriptions = [];
   const findings = [];
 
@@ -146,17 +148,32 @@ export function buildDoctorReport(magpieDir, { now = Date.now() } = {}) {
   if (health.cooling > 0) {
     findings.push({ level: "warn", code: "cooling-accounts", count: health.cooling });
   }
+  if (pausedAccounts.length > 0) {
+    const nextRetryAt = pausedAccounts.reduce((soonest, account) => {
+      const at = Number(account.nextRetryAt) || 0;
+      if (!at) return soonest;
+      return soonest === 0 || at < soonest ? at : soonest;
+    }, 0);
+    findings.push({
+      level: "warn",
+      code: "accounts-paused",
+      count: pausedAccounts.length,
+      at: nextRetryAt,
+    });
+  }
 
   return {
     at: now,
     subscriptions,
     accounts: health.accounts,
     otherAccounts,
+    pausedAccounts,
     findings,
     totals: {
       subscriptions: subscriptions.length,
       slots: subscriptions.reduce((sum, sub) => sum + sub.slots, 0),
       pausedSlots: subscriptions.reduce((sum, sub) => sum + sub.pausedSlots, 0),
+      pausedAccounts: pausedAccounts.length,
       healthyNodes: subscriptions.reduce((sum, sub) => sum + sub.healthy, 0),
       distinctAddresses: subscriptions.reduce((sum, sub) => sum + sub.distinctAddresses, 0),
       cooling: health.cooling,
@@ -211,6 +228,12 @@ const FINDING_LABELS = {
     zh: (f) =>
       `「${f.sub}」有 ${f.count} 个槽位因探活失败已暂停 —— 下次重试 ${formatWhen(f.at) || "即将"}`,
   },
+  "accounts-paused": {
+    en: (f) =>
+      `${f.count} standalone account(s) paused after network failures — next retry ${formatWhen(f.at) || "soon"}`,
+    zh: (f) =>
+      `${f.count} 个独立账号因网络失败已暂停并退出调度 —— 下次重试 ${formatWhen(f.at) || "即将"}`,
+  },
 };
 
 // One finding as a sentence, for the dashboard's structured report card.
@@ -236,6 +259,7 @@ export function formatDoctorReport(report, lang = "en") {
         ...(report.totals.pausedSlots > 0 ? [`暂停 ${report.totals.pausedSlots} 个`] : []),
         `订阅可用节点 ${report.totals.healthyNodes} 个`,
         `订阅独立出口 ${report.totals.distinctAddresses} 个`,
+        ...(report.totals.pausedAccounts > 0 ? [`暂停账号 ${report.totals.pausedAccounts} 个`] : []),
         `冷却 ${report.totals.cooling} 个`,
       ]
     : [
@@ -245,6 +269,7 @@ export function formatDoctorReport(report, lang = "en") {
         ...(report.totals.pausedSlots > 0 ? [`${report.totals.pausedSlots} paused`] : []),
         `${report.totals.healthyNodes} subscription healthy node(s)`,
         `${report.totals.distinctAddresses} subscription distinct egress`,
+        ...(report.totals.pausedAccounts > 0 ? [`${report.totals.pausedAccounts} paused account(s)`] : []),
         `${report.totals.cooling} cooling`,
       ];
   lines.push(header.join(" · "));
@@ -294,6 +319,15 @@ export function formatDoctorReport(report, lang = "en") {
       zh
         ? `· 429 ${account.accountName || account.scope}：累计 ${account.limitHits} 次，${text}`
         : `· 429 ${account.accountName || account.scope}: ${account.limitHits} time(s), ${text}`,
+    );
+  }
+
+  for (const account of report.pausedAccounts ?? []) {
+    const retryAt = formatWhen(account.nextRetryAt) || (zh ? "即将" : "soon");
+    lines.push(
+      zh
+        ? `· 暂停 ${account.accountName || account.slotKey}：${account.lastError || "探活失败"}，下次重试 ${retryAt}`
+        : `· paused ${account.accountName || account.slotKey}: ${account.lastError || "probe failed"}, next retry ${retryAt}`,
     );
   }
 

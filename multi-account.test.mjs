@@ -253,7 +253,7 @@ test("batch generation creates one account per Magpie proxy, binds all in provid
     },
   });
   const host = makeFakeHost(dir);
-  const hooks = await ZenFreePlugin(host.input);
+  const hooks = await ZenFreePlugin(host.input, { probeImports: false });
 
   const batch = hooks.auth.methods[1];
   const prompt = await batch.ask({});
@@ -330,7 +330,7 @@ test("batch generation preserves an existing legacy bare public account without 
   const host = makeFakeHost(dir, {
     "zen-free-multi": { type: "api", key: "public" },
   });
-  const hooks = await ZenFreePlugin(host.input);
+  const hooks = await ZenFreePlugin(host.input, { probeImports: false });
   const res = await host.runApiSignIn(hooks, 1, { scope: "all" });
   assert.equal(res.type, "success");
 
@@ -363,7 +363,7 @@ test("usage shows live proxy label from providers.json and the page's sync-proxi
     },
   });
   const host = makeFakeHost(dir);
-  const hooks = await ZenFreePlugin(host.input);
+  const hooks = await ZenFreePlugin(host.input, { probeImports: false });
 
   // Add first account manually
   await host.runApiSignIn(hooks, 0, { proxy: "@px1", name: "Tokyo-1" });
@@ -534,7 +534,7 @@ test("auth.import creates accounts from external files/strings without modifying
   };
   const dir = makeMagpieDir(t, { settings: initialSettings });
   const host = makeFakeHost(dir);
-  const hooks = await ZenFreePlugin(host.input);
+  const hooks = await ZenFreePlugin(host.input, { probeImports: false });
 
   const results = await hooks.auth.import([
     "Ext-US=http://u1:secret1@10.10.0.1:8080\nftp://invalid.example:21",
@@ -585,7 +585,7 @@ test("method 2 imports proxies from external file path or pasted string and is i
     ].join("\n"),
   );
   const host = makeFakeHost(dir);
-  const hooks = await ZenFreePlugin(host.input);
+  const hooks = await ZenFreePlugin(host.input, { probeImports: false });
 
   // Missing file path gives clear error
   const missing = readExternalProxySource(join(dir, "does-not-exist.txt"));
@@ -840,4 +840,214 @@ test("multi-account discovery finishes within burstBudgetMs with fallback when e
     assert.equal(list[Symbol.for("magpie.fellBack")], true);
     assert.ok(Object.keys(list).length > 0, "offline bootstrap models should be returned on fallback");
   }
+});
+
+test("external import probes before creating accounts and keeps one account per egress IP", async (t) => {
+  const dir = makeMagpieDir(t, { settings: { proxies: [] } });
+  const host = makeFakeHost(dir);
+  const probeNode = async (ref) => {
+    const value = String(ref);
+    if (value.includes("10.9.0.3")) return { ok: false, latencyMs: 4, error: "timeout" };
+    return { ok: true, latencyMs: value.includes("10.9.0.2") ? 20 : 100 };
+  };
+  const exitIpProbe = async () => ({ ok: true, ip: "198.51.100.9" });
+  const hooks = await ZenFreePlugin(host.input, {
+    probeImports: true,
+    probeNode,
+    exitIpProbe,
+    disableClashScheduler: true,
+  });
+
+  const results = await hooks.auth.import([
+    "A=http://u1:p1@10.9.0.1:8080\nB=http://u2:p2@10.9.0.2:8080\nC=http://10.9.0.3:8080",
+  ]);
+  const successes = results.filter((r) => r.type === "success");
+  const failures = results.filter((r) => r.type === "failed");
+  assert.deepEqual(
+    successes.map((r) => r.metadata.email),
+    ["B"],
+    "only the lowest-latency node on the shared exit IP survives",
+  );
+  assert.equal(failures.length, 2);
+  assert.ok(failures.some((r) => /探活失败/.test(r.error)));
+  assert.ok(failures.some((r) => /出口 IP 198\.51\.100\.9/.test(r.error)));
+  assert.deepEqual(readAccountProxies(dir).accountProxies, {
+    b: "http://u2:p2@10.9.0.2:8080",
+  });
+});
+
+test("batch generation probes newly added saved proxies and skips dead ones", async (t) => {
+  const dir = makeMagpieDir(t, {
+    settings: {
+      proxies: [
+        { id: "px1", name: "HK-1", url: "http://10.9.1.1:8080" },
+        { id: "px2", name: "JP-Dead", url: "http://10.9.1.2:8080" },
+      ],
+    },
+  });
+  const host = makeFakeHost(dir);
+  const probeNode = async (ref) => {
+    const value = String(ref);
+    if (value.includes("10.9.1.2")) return { ok: false, latencyMs: 5, error: "timeout" };
+    return { ok: true, latencyMs: 15 };
+  };
+  const hooks = await ZenFreePlugin(host.input, {
+    probeImports: true,
+    probeNode,
+    exitIpProbe: async () => ({ ok: true, ip: "198.51.100.20" }),
+    disableClashScheduler: true,
+  });
+
+  const res = await host.runApiSignIn(hooks, 1, { scope: "all" });
+  assert.equal(res.type, "success");
+  const authAll = host.readAuth();
+  assert.deepEqual(
+    Object.values(authAll).map((a) => a.metadata.email),
+    ["HK-1"],
+  );
+  assert.deepEqual(readAccountProxies(dir).accountProxies, {
+    "hk-1": "@px1",
+  });
+});
+
+test("an upstream that never sends response headers fails at connectTimeoutMs", async (t) => {
+  const server = createServer((_req, res) => {
+    const timer = setTimeout(() => {
+      try {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end('{"choices":[{"message":{"role":"assistant","content":"late"}}]}');
+      } catch {}
+    }, 400);
+    res.on("close", () => clearTimeout(timer));
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const dir = makeMagpieDir(t, { settings: { proxies: [] } });
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const hooks = await ZenFreePlugin(
+    { directory: dir },
+    {
+      baseURL: origin,
+      magpieConfigDir: dir,
+      connectTimeoutMs: 80,
+      disableClashScheduler: true,
+      probeImports: false,
+    },
+  );
+  const auth = {
+    type: "api",
+    key: "public",
+    metadata: { email: "Slow", name: "Slow", source: "external-proxy-import", proxyId: "ext:slow" },
+  };
+  const loader = await hooks.auth.loader(async () => auth);
+  const started = Date.now();
+  await assert.rejects(
+    loader.fetch(`${origin}/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "deepseek-v4.1-flash-free",
+        stream: false,
+        messages: [{ role: "user", content: "ping" }],
+      }),
+    }),
+    /Upstream connection timed out after 80ms/,
+  );
+  assert.ok(Date.now() - started < 350, "connect timeout should fire before the slow response");
+});
+
+test("two fetch failures on a standalone account pause it and remove it from Magpie", async (t) => {
+  const dead = createServer();
+  dead.listen(0, "127.0.0.1");
+  await once(dead, "listening");
+  const closedPort = dead.address().port;
+  dead.close();
+  await once(dead, "close");
+  const origin = `http://127.0.0.1:${closedPort}`;
+  const dir = makeMagpieDir(t, {
+    settings: { proxies: [] },
+    providers: {
+      providers: [
+        {
+          id: "zen-free-multi",
+          accountProxies: {
+            "us-1": "http://127.0.0.1:9011",
+            "us-2": "http://127.0.0.1:9012",
+          },
+        },
+      ],
+    },
+    pluginAuth: {
+      "zen-free-multi#us1": {
+        type: "api",
+        key: "public",
+        metadata: {
+          email: "US-1",
+          name: "US-1",
+          source: "external-proxy-import",
+          proxyId: "ext:us1",
+          proxyRef: "http://127.0.0.1:9011",
+        },
+      },
+      "zen-free-multi#us2": {
+        type: "api",
+        key: "public",
+        metadata: {
+          email: "US-2",
+          name: "US-2",
+          source: "external-proxy-import",
+          proxyId: "ext:us2",
+          proxyRef: "http://127.0.0.1:9012",
+        },
+      },
+    },
+  });
+  const probeNode = async (ref) =>
+    String(ref).includes(":9011")
+      ? { ok: false, latencyMs: 3, error: "timeout" }
+      : { ok: true, latencyMs: 5 };
+  const hooks = await ZenFreePlugin(
+    { directory: dir },
+    {
+      baseURL: origin,
+      magpieConfigDir: dir,
+      probeNode,
+      connectTimeoutMs: 200,
+      disableClashScheduler: true,
+      probeImports: false,
+    },
+  );
+  const auth = JSON.parse(readFileSync(join(dir, "plugin-auth.json"), "utf8"))["zen-free-multi#us1"];
+  const loader = await hooks.auth.loader(async () => auth);
+  const call = () =>
+    loader.fetch(`${origin}/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "deepseek-v4.1-flash-free",
+        stream: false,
+        messages: [{ role: "user", content: "ping" }],
+      }),
+    });
+  await assert.rejects(call());
+  await assert.rejects(call());
+  let paused = false;
+  for (let i = 0; i < 40; i++) {
+    const all = JSON.parse(readFileSync(join(dir, "plugin-auth.json"), "utf8"));
+    if (!Object.hasOwn(all, "zen-free-multi#us1")) {
+      paused = true;
+      break;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.equal(paused, true, "the failing account should be removed after the second failure");
+  assert.deepEqual(readAccountProxies(dir).accountProxies, {
+    "us-2": "http://127.0.0.1:9012",
+  });
+  const state = JSON.parse(readFileSync(join(dir, "zen-free-paused-accounts.json"), "utf8"));
+  assert.equal(state.accounts["zen-free-multi#us1"].attempts, 1);
 });
