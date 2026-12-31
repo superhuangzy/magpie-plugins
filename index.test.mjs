@@ -1231,10 +1231,11 @@ const CLAUDE_CODE_TOOLS = ["Agent", "Bash", "Edit", "ListAgents", "Read", "Repor
 // OpenCode 2.5.0's own tools, as it offered them on 2026-12-09.
 const OPENCODE_OWN = ["edit", "glob", "grep", "question", "read", "shell", "skill", "subagent", "webfetch", "websearch", "write", "execute"];
 
-test("a wire name is fn_ and 12 hex of the name's SHA-256, as magpie's own route names it", () => {
+test("a wire name is oc_ + 12 hex of the name's SHA-256 + _x, never the refused fn_ shape", () => {
   for (const name of ["Bash", "ReportFindings", "mcp__ide__terminal_run", "名字"]) {
-    assert.equal(wireName(name), `fn_${createHash("sha256").update(name, "utf8").digest("hex").slice(0, 12)}`);
-    assert.match(wireName(name), /^fn_[0-9a-f]{12}$/);
+    assert.equal(wireName(name), `oc_${createHash("sha256").update(name, "utf8").digest("hex").slice(0, 12)}_x`);
+    assert.match(wireName(name), /^oc_[0-9a-f]{12}_x$/);
+    assert.doesNotMatch(wireName(name), /^fn_[0-9a-f]{12}$/);
   }
   assert.equal(wireName("Bash"), wireName("Bash"));
   assert.notEqual(wireName("Bash"), wireName("bash"));
@@ -1258,7 +1259,7 @@ for (const { protocol, path, model } of protocols) {
         assert.equal(response.status, 200);
         const text = await response.text();
         assert.match(text, new RegExp(`"name"\\s*:\\s*"${name}"`), name);
-        assert.doesNotMatch(text, /fn_[0-9a-f]{12}/, name);
+        assert.doesNotMatch(text, /oc_[0-9a-f]{12}_x/, name);
       }
       // a call by the agent's own name goes back as it came
       const own = await send("Bash");

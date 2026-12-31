@@ -142,7 +142,7 @@ magpie accounts import zen-free-multi ~/proxies.txt --yes
 
 - 自动按模型原生协议路由至 `https://opencode.ai/inference/openai/v1`（Chat Completions / Responses）与 `https://opencode.ai/inference/anthropic/v1`（Anthropic Messages）。
 - 动态发现 Zen 免费模型列表、上下文窗口与思考档位，离线时回退到内置快照并过滤已下线模型。
-- 完整保留 OpenCode 2.2.5+ 请求头仿真、非 OpenCode 工具名哈希映射（`fn_<sha256前12位>`）与回包还原、`<env>` 环境块注入以及流式截断保护。
+- 完整保留 OpenCode 2.2.5+ 请求头仿真、非 OpenCode 工具名哈希映射（`oc_<sha256前12位>_x`）与回包还原、`<env>` 环境块注入以及流式截断保护。
 - 保留无参数 `authorize()` 调用的向后兼容（返回 `{ type: "success", key: "public" }`），兼容 OpenCode 宿主。
 - 远程 Magpie 请求（`x-magpie-caller-elsewhere`）按 agent 自己的目录/系统/git 信息生成 `<env>` 块与 project id（上游 0.1.37）。
 - 非 Chat 协议 agent（Claude Code / Codex，`x-magpie-caller-api`）遇到 Zen 截断流返回 error 自动重试（上游 0.1.38）。

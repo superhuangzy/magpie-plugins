@@ -435,11 +435,14 @@ const REFUSED_DESCRIPTIONS = new Map([
   ],
 ]);
 
-// wireName is the name a tool of the agent's goes to Zen under: fn_ and the
-// first 12 hex digits of its name's SHA-256, the same on every turn and the
-// same name magpie's own route gives it.
+// wireName is the name a tool of the agent's goes to Zen under: oc_, the
+// first 12 hex digits of its name's SHA-256 and a trailing _x, the same on
+// every turn. Zen refuses `fn_` + 12 hex (the shape 0.1.35 to 0.1.41 used)
+// with 429 FreeUsageLimitError on its own, whatever the request's allowance
+// (sukai616 bisected it, plugins#3120, 2026-12-30), so the alias no longer
+// uses that shape.
 export function wireName(name) {
-  return `fn_${createHash("sha256").update(name).digest("hex").slice(0, 12)}`;
+  return `oc_${createHash("sha256").update(name).digest("hex").slice(0, 12)}_x`;
 }
 
 // spaced is a description of the agent's with each space a no-break space
