@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { createHash } from "node:crypto";
 import test from "node:test";
 import { protocols, declaredTools, toolReply } from "./tool-fixtures.mjs";
-import { addEnvironment, environment, keptProject, latestVersion, LIMIT_NOTE, placeElsewhere, projectID, spaced, statedDirectory, systemSaid, traceHeaders, userAgent, wireName } from "./provider.mjs";
+import { addEnvironment, environment, keptProject, latestVersion, LIMIT_NOTE, placeElsewhere, projectID, statedDirectory, systemSaid, traceHeaders, userAgent, wireName } from "./provider.mjs";
 
 // literal(text): text as a RegExp matches it, a Windows path's backslashes too.
 const literal = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -129,13 +129,12 @@ for (const { protocol, path, model } of protocols) {
           assert.doesNotMatch(text, /"name"\s*:\s*"(?:bash|read)"/);
         }
         const outbound = state.calls.at(-1).body.tools;
-        // the agent's tools under their wire names, descriptions spaced
+        // the agent's tools under their wire names, descriptions with their spaces
         assert.deepEqual(
           outbound.slice(0, tools.length),
           declaredTools(protocol).map((tool) => {
             const definition = protocol === "chat" ? tool.function : tool;
             definition.name = wireName(definition.name);
-            definition.description = spaced(definition.description);
             return tool;
           }),
         );
@@ -674,7 +673,7 @@ test("forces upstream streaming, preserves existing tools and returns the SSE bo
   // OpenCode 2 has no bash: the agent's goes under its wire name
   assert.deepEqual(sent.body.tools[0], {
     type: "function",
-    function: { ...bash.function, name: wireName("bash"), description: "real\u00a0bash" },
+    function: { ...bash.function, name: wireName("bash"), description: "real bash" },
   });
   assert.deepEqual(
     sent.body.tools.map((tool) => tool.function.name),
@@ -1239,7 +1238,6 @@ test("a wire name is oc_ + 12 hex of the name's SHA-256 + _x, never the refused 
   }
   assert.equal(wireName("Bash"), wireName("Bash"));
   assert.notEqual(wireName("Bash"), wireName("bash"));
-  assert.equal(spaced("Run a  command\nnow"), "Run a  command\nnow");
 });
 
 for (const { protocol, path, model } of protocols) {
@@ -1271,10 +1269,9 @@ for (const { protocol, path, model } of protocols) {
       // OpenCode's core stand-ins Zen wants, beside them, as before
       assert.deepEqual(names.slice(CLAUDE_CODE_TOOLS.length), ["edit", "glob", "grep", "read", "shell"]);
       for (const name of CLAUDE_CODE_TOOLS) assert.ok(!names.includes(name), name);
-      // descriptions spaced, parameters as they came
+      // descriptions with their own spaces, parameters as they came
       for (const [i, name] of CLAUDE_CODE_TOOLS.entries()) {
-        assert.equal(toolDescription(sent.tools[i]), spaced(description(name)));
-        assert.ok(!toolDescription(sent.tools[i]).includes(" "), name);
+        assert.equal(toolDescription(sent.tools[i]), description(name));
         assert.deepEqual(sent.tools[i].function?.parameters ?? sent.tools[i].parameters ?? sent.tools[i].input_schema, { type: "object", properties: { command: { type: "string" } } });
       }
       for (const stub of sent.tools.slice(CLAUDE_CODE_TOOLS.length))
@@ -1397,9 +1394,9 @@ for (const { protocol, path, model } of protocols) {
     assert.deepEqual(sentNames.slice(0, 3), [wireName("edit"), wireName("read"), "skill"]);
     // the stand-ins Zen wants for its core tools, beside the renamed ones
     assert.ok(sentNames.includes("edit") && sentNames.includes("read"), sentNames.join(","));
-    assert.equal(toolDescription(sent.tools[0]), spaced("Replace an exact piece of text in a UTF-8 file that already exists."));
-    assert.equal(toolDescription(sent.tools[1]), spaced("Read a UTF-8 text file. Each line comes back with its number."));
-    assert.equal(toolDescription(sent.tools[2]), spaced("Open a skill's whole instructions. Use it first when a task names a skill from the session's skill catalog, or plainly fits one."));
+    assert.equal(toolDescription(sent.tools[0]), "Replace an exact piece of text in a UTF-8 file that already exists.");
+    assert.equal(toolDescription(sent.tools[1]), "Read a UTF-8 text file. Each line comes back with its number.");
+    assert.equal(toolDescription(sent.tools[2]), "Open a skill's whole instructions. Use it first when a task names a skill from the session's skill catalog, or plainly fits one.");
   });
 }
 
