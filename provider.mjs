@@ -445,14 +445,6 @@ export function wireName(name) {
   return `oc_${createHash("sha256").update(name).digest("hex").slice(0, 12)}_x`;
 }
 
-// spaced is a description of the agent's with each space a no-break space
-// (U+00A0): the model reads it the same, and Zen's free tier, which refused
-// some agents' tool descriptions until their spaces were no-break
-// (opencode2api#188), finds none of their phrases in it.
-export function spaced(text) {
-  return text.replaceAll(" ", " ");
-}
-
 // renameRefused offers each of the agent's tools as Zen's free tier serves
 // it (above) and answers the names they went under, each to the agent's own.
 function renameRefused(body, protocol) {
@@ -486,8 +478,8 @@ function renameRefused(body, protocol) {
     renamed.set(alias, name);
     return alias;
   };
-  // each tool under its served name, its description spaced and, when Zen
-  // refuses it, reworded
+  // each tool under its served name, its description as it came (or reworded when Zen
+  // refuses it)
   for (const definition of definitions) {
     const schema = protocol === "anthropic" ? definition.input_schema : definition.parameters;
     const properties = schema && typeof schema === "object" ? schema.properties : undefined;
@@ -496,8 +488,10 @@ function renameRefused(body, protocol) {
       (rule) => rule.name === definition.name && rule.parameters.every((key) => parameters.has(key)),
     );
     if (refused || !OPENCODE_TOOLS.has(definition.name)) definition.name = hide(definition.name);
+    // descriptions keep their own spaces: Zen now refuses no-break spaces
+    // (U+00A0) with 429 FreeUsageLimitError on their own (2027-01-01)
     if (typeof definition.description === "string") {
-      definition.description = spaced(REFUSED_DESCRIPTIONS.get(definition.description.trim()) ?? definition.description);
+      definition.description = REFUSED_DESCRIPTIONS.get(definition.description.trim()) ?? definition.description;
     }
   }
   // the agent's past calls, of a tool it offers now or not
